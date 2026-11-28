@@ -59,6 +59,7 @@ import GosuslugiDismissalPanel from './GosuslugiDismissalPanel';
 import GosuslugiRegistrationPanel from './GosuslugiRegistrationPanel';
 import VksAddQuarterModal from './VksAddQuarterModal';
 import WindowsTabBar from '@/components/common/WindowsTabBar';
+import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
 
 export interface GosuslugiSubmissionEntry {
   sicil_no?: string;
@@ -1099,6 +1100,8 @@ export default function GosuslugiVksView({
 
   const [workers, setWorkers] = useState<GosuslugiVksWorkerRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [pastedSicils, setPastedSicils] = useState<string[]>([]);
+  const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [queueFilter, setQueueFilter] = useState<QueueFilterMode>('all');
   const [isLoadingDb, setIsLoadingDb] = useState(false);
   const [isLaunchingChrome, setIsLaunchingChrome] = useState(false);
@@ -4419,6 +4422,10 @@ export default function GosuslugiVksView({
       if (queueFilter === 'mvd_not_found' && !isMvdNotFoundRow) return false;
       if (queueFilter === 'error' && (w.status !== 'error' || isMvdNotFoundRow)) return false;
 
+      if (pastedSicilLookup.size > 0 && !matchesSicilLookup(pastedSicilLookup, w.sicil, w.code, w.passportNumber, w.inn)) {
+        return false;
+      }
+
       if (!q) return true;
       return (
         w.lastName.toLowerCase().includes(q) ||
@@ -4431,7 +4438,7 @@ export default function GosuslugiVksView({
         Boolean(w.applicationNo && w.applicationNo.toLowerCase().includes(q))
       );
     });
-  }, [workers, validationMap, queueFilter, searchQuery]);
+  }, [workers, validationMap, queueFilter, searchQuery, pastedSicilLookup]);
 
   const totalTablePages = Math.max(1, Math.ceil(filteredWorkers.length / tablePageSize));
   const safeTablePage = Math.min(tablePage, totalTablePages);
@@ -5811,6 +5818,32 @@ export default function GosuslugiVksView({
                 </button>
               )}
             </div>
+
+            <SicilPasteButton
+              activeSicils={pastedSicils}
+              onApply={(list) => {
+                const lookup = buildSicilLookupSet(list);
+                setPastedSicils(list);
+                setTablePage(1);
+                let matched = 0;
+                setWorkers((prev) =>
+                  prev.map((w) => {
+                    const hit = matchesSicilLookup(lookup, w.sicil, w.code, w.passportNumber, w.inn);
+                    if (hit) matched++;
+                    return { ...w, selected: hit };
+                  })
+                );
+                showNotice(
+                  'info',
+                  lang === 'ru'
+                    ? `По списку (${list.length}) найдено и выбрано: ${matched} чел.`
+                    : `${list.length} sicilden ${matched} çalışan eşleştirilip seçildi.`
+                );
+              }}
+              onClear={() => setPastedSicils([])}
+              lang={lang}
+              compact
+            />
 
             {/* Right: Single-Row Status Filter Pills */}
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/70 dark:bg-slate-950/80 border border-slate-300/80 dark:border-slate-800 text-xs font-medium gap-1 shrink-0 flex-nowrap">

@@ -30,6 +30,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { isOfficialSalaryColumn } from '@/lib/salaryPrivacy';
 import { formatCellByColumn, isDateLikeColumnName } from '@/lib/dateFormatter';
+import SicilPasteButton from '@/components/common/SicilPasteButton';
 
 interface PersonnelListViewProps {
   initialFilter?: { type: string; value: string } | null;
@@ -310,6 +311,7 @@ export default function PersonnelListView({
   const [search, setSearch] = useState(() =>
     initialFilter?.type === 'search' && initialFilter.value ? initialFilter.value : ''
   );
+  const [pastedSicils, setPastedSicils] = useState<string[]>([]);
   const [filterRegion, setFilterRegion] = useState(
     user?.scope_type === 'region' ? user.scope_value : 'all'
   );
@@ -551,6 +553,7 @@ export default function PersonnelListView({
       initialFilter?.type === 'search' && initialFilter.value ? initialFilter.value : search
     ).trim();
     if (activeSearch) params.set('search', activeSearch);
+    if (pastedSicils.length > 0) params.set('sicils', pastedSicils.join(','));
     if (filterRegion !== 'all') params.set('region', filterRegion);
     if (filterProject !== 'all') params.set('project', filterProject);
     if (filterDepartment !== 'all') params.set('department', filterDepartment);
@@ -586,6 +589,7 @@ export default function PersonnelListView({
     page,
     pageSize,
     search,
+    pastedSicils,
     initialFilter,
     filterRegion,
     filterProject,
@@ -1086,18 +1090,33 @@ export default function PersonnelListView({
       {/* FILTER CONTROLS & SEARCH BAR (Compact) */}
       <div className="p-2.5 bg-white dark:bg-[#131C31] rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-1.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
-          {/* Search */}
-          <div className="sm:col-span-2 relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
+          {/* Search + Sicil Yapıştır */}
+          <div className="sm:col-span-2 flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder={t('search_placeholder')}
+                className="w-full pl-9 pr-3 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+              />
+            </div>
+            <SicilPasteButton
+              activeSicils={pastedSicils}
+              onApply={(list) => {
+                setPastedSicils(list);
                 setPage(1);
               }}
-              placeholder={t('search_placeholder')}
-              className="w-full pl-9 pr-3 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+              onClear={() => {
+                setPastedSicils([]);
+                setPage(1);
+              }}
+              lang={lang}
+              compact
             />
           </div>
 

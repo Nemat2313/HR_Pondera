@@ -36,6 +36,7 @@ import {
   GosuslugiDismissalWorkerRecord,
 } from '@/lib/exportGosuslugiDismissalExcel';
 import { useAuth } from '@/context/AuthContext';
+import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
 import { useLanguage } from '@/context/LanguageContext';
 
 interface BridgeStatus {
@@ -396,6 +397,8 @@ export default function GosuslugiDismissalPanel({
   } | null>(null);
   const [exitPeriod, setExitPeriod] = useState<DismissalPeriodFilter>('3d');
   const [searchQuery, setSearchQuery] = useState('');
+  const [pastedSicils, setPastedSicils] = useState<string[]>([]);
+  const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [queueFilter, setQueueFilter] = useState<QueueFilterMode>('all');
   const [isLoadingDb, setIsLoadingDb] = useState(false);
 
@@ -1147,6 +1150,10 @@ export default function GosuslugiDismissalPanel({
     if (queueFilter === 'notified' && !w.alreadyNotified) return false;
     if (queueFilter === 'sent' && w.status !== 'success') return false;
 
+    if (pastedSicilLookup.size > 0 && !matchesSicilLookup(pastedSicilLookup, w.sicil, w.passportNumber)) {
+      return false;
+    }
+
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
@@ -1621,7 +1628,7 @@ export default function GosuslugiDismissalPanel({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="relative w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -1636,6 +1643,30 @@ export default function GosuslugiDismissalPanel({
                 className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
             </div>
+            <SicilPasteButton
+              activeSicils={pastedSicils}
+              onApply={(list) => {
+                const lookup = buildSicilLookupSet(list);
+                setPastedSicils(list);
+                let matched = 0;
+                setWorkers((prev) =>
+                  prev.map((w) => {
+                    const hit = matchesSicilLookup(lookup, w.sicil, w.passportNumber);
+                    if (hit) matched++;
+                    return { ...w, selected: hit };
+                  })
+                );
+                showNotice(
+                  'info',
+                  lang === 'ru'
+                    ? `По списку (${list.length}) найдено и выбрано: ${matched} чел.`
+                    : `${list.length} sicilden ${matched} kişi eşleştirilip seçildi.`
+                );
+              }}
+              onClear={() => setPastedSicils([])}
+              lang={lang}
+              compact
+            />
             {workers.length > 0 && (
               <button
                 onClick={() => setWorkers([])}

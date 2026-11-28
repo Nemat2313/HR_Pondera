@@ -48,6 +48,7 @@ import {
 import * as XLSX from 'xlsx';
 import { useLanguage } from '@/context/LanguageContext';
 import { useAuth } from '@/context/AuthContext';
+import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
 
 interface ZupMetadata {
   ebaDate: string;
@@ -228,6 +229,8 @@ export default function OfficialVsRealView() {
   const [selectedPermitKey, setSelectedPermitKey] = useState<string>('ALL');
   const [expandedRegions, setExpandedRegions] = useState<Record<string, boolean>>({ Kazan: false });
   const [search, setSearch] = useState<string>('');
+  const [pastedSicils, setPastedSicils] = useState<string[]>([]);
+  const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [page, setPage] = useState<number>(1);
   const [showExplanation, setShowExplanation] = useState<boolean>(false);
   const [showOutdatedModal, setShowOutdatedModal] = useState<boolean>(false);
@@ -416,6 +419,10 @@ export default function OfficialVsRealView() {
           break;
       }
 
+      if (pastedSicilLookup.size > 0 && !matchesSicilLookup(pastedSicilLookup, r.sicil_no, r.zup_tabel_no, r.eba_passport, r.zup_passport, r.eba_inn, r.zup_inn)) {
+        return false;
+      }
+
       if (q) {
         const hay = `${r.sicil_no} ${r.zup_tabel_no} ${r.name} ${r.kiril_name} ${r.uyruk} ${r.region} ${r.proje_adi} ${r.firma} ${r.zup_department || ''} ${r.zup_department_tr || ''} ${r.eba_passport} ${r.zup_passport} ${r.eba_inn} ${r.zup_inn}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -423,11 +430,11 @@ export default function OfficialVsRealView() {
 
       return true;
     });
-  }, [data, selectedFilter, selectedRegion, selectedProject, selectedPermitKey, search]);
+  }, [data, selectedFilter, selectedRegion, selectedProject, selectedPermitKey, search, pastedSicilLookup]);
 
   useEffect(() => {
     setPage(1);
-  }, [selectedFilter, selectedRegion, selectedProject, selectedPermitKey, search]);
+  }, [selectedFilter, selectedRegion, selectedProject, selectedPermitKey, search, pastedSicils]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
   const paginatedRecords = useMemo(() => {
@@ -2316,6 +2323,20 @@ export default function OfficialVsRealView() {
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:border-indigo-500 text-slate-800 dark:text-slate-200"
               />
             </div>
+
+            <SicilPasteButton
+              activeSicils={pastedSicils}
+              onApply={(list) => {
+                setPastedSicils(list);
+                setPage(1);
+              }}
+              onClear={() => {
+                setPastedSicils([]);
+                setPage(1);
+              }}
+              lang={lang}
+              compact
+            />
           </div>
         </div>
 

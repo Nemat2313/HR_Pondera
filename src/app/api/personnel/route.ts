@@ -57,6 +57,7 @@ export async function GET(request: Request) {
     const sortOrder = searchParams.get('sortOrder')?.toLowerCase() === 'desc' ? 'DESC' : 'ASC';
     const includeDetails = searchParams.get('includeDetails') === 'true';
     const idParam = searchParams.get('id')?.trim() || '';
+    const sicilsParam = searchParams.get('sicils')?.trim() || '';
 
     // Strict RLS Overrides
     if (scopeType === 'region' && scopeVal !== 'all') {
@@ -159,6 +160,31 @@ export async function GET(request: Request) {
     if (idParam && /^\d+$/.test(idParam)) {
       conditions.push('id = ?');
       params.push(Number(idParam));
+    } else if (sicilsParam) {
+      const tokens = Array.from(
+        new Set(
+          sicilsParam
+            .split(/[\s,;|\n\r]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 2000);
+      if (tokens.length > 0) {
+        const expanded = Array.from(
+          new Set(
+            tokens.flatMap((t) => {
+              const up = t.toUpperCase();
+              const stripped = up.replace(/^0+(?=\d)/, '');
+              return stripped && stripped !== up ? [up, stripped] : [up];
+            })
+          )
+        );
+        const ph = expanded.map(() => '?').join(',');
+        conditions.push(
+          `(UPPER(TRIM(COALESCE(sicil_no,''))) IN (${ph}) OR UPPER(LTRIM(TRIM(COALESCE(sicil_no,'')), '0')) IN (${ph}) OR UPPER(TRIM(COALESCE(rhi_id,''))) IN (${ph}) OR UPPER(TRIM(COALESCE(pasaport_no,''))) IN (${ph}))`
+        );
+        params.push(...expanded, ...expanded, ...expanded, ...expanded);
+      }
     } else if (movementType === 'entry' || movementType === 'exit' || movementType === 'transfer') {
       const { inRefDate, outRefDate } = getDatasetReferenceDates(db);
       const daysMap: Record<string, number> = { '1d': 1, '3d': 3, '7d': 7, '30d': 30 };

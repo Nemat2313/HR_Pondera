@@ -31,6 +31,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import WindowsTabBar from '@/components/common/WindowsTabBar';
+import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
 
 interface EmployeeMonthRow {
   month: number;
@@ -304,6 +305,8 @@ export default function PatentNdflView({
 
   // Filters
   const [search, setSearch] = useState('');
+  const [pastedSicils, setPastedSicils] = useState<string[]>([]);
+  const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'dismissed'>('all');
   const [notifFilter, setNotifFilter] = useState<'all' | 'no_notif' | 'with_notif' | 'has_potential' | 'zero_offset'>('all');
   const [causeFilter, setCauseFilter] = useState<'all' | RootCauseKey>('all');
@@ -912,13 +915,16 @@ export default function PatentNdflView({
         if (notifFilter === 'has_potential' && Number(r.additional_offset_potential || 0) <= 0) return false;
         if (notifFilter === 'zero_offset' && !(Number(r.patent_advances || 0) > 0 && Number(r.patent_offset_used || 0) === 0)) return false;
       }
+      if (pastedSicilLookup.size > 0 && !matchesSicilLookup(pastedSicilLookup, r.tabel_no)) {
+        return false;
+      }
       if (q) {
         const hay = `${r.tabel_no} ${r.full_name} ${r.citizenship} ${r.site_name} ${r.notification_no} ${r.ifns_code} ${r.priority_label}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [records, search, activeFilter, notifFilter, causeFilter, bandFilter, activeTab, vozvratOnlyGuaranteed]);
+  }, [records, search, activeFilter, notifFilter, causeFilter, bandFilter, activeTab, vozvratOnlyGuaranteed, pastedSicilLookup]);
 
   const handlePrintVozvratKit = () => {
     const targets = filteredRecords.filter((r) => r.is_active && Number(r.additional_offset_potential || 0) > 0);
@@ -1988,6 +1994,13 @@ export default function PatentNdflView({
                       className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-600 w-60"
                     />
                   </div>
+                  <SicilPasteButton
+                    activeSicils={pastedSicils}
+                    onApply={(list) => setPastedSicils(list)}
+                    onClear={() => setPastedSicils([])}
+                    lang={lang}
+                    compact
+                  />
                   {activeTab === 'vozvrat' ? (
                     <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50/50 dark:bg-rose-950/30 cursor-pointer">
                       <input

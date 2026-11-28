@@ -40,6 +40,7 @@ import * as XLSX from 'xlsx';
 import { useAuth } from '@/context/AuthContext';
 import GosuslugiWaterfallChart from './GosuslugiWaterfallChart';
 import VksAddQuarterModal from './VksAddQuarterModal';
+import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
 
 interface ErrorCategoryItem {
   id: string;
@@ -344,6 +345,8 @@ export default function GosuslugiAnalyticsView() {
 
   // Unified filters for "Tüm VKS Listesi" (Tab 2)
   const [masterSearch, setMasterSearch] = useState<string>('');
+  const [masterPastedSicils, setMasterPastedSicils] = useState<string[]>([]);
+  const masterSicilLookup = useMemo(() => buildSicilLookupSet(masterPastedSicils), [masterPastedSicils]);
   const [masterStatusFilter, setMasterStatusFilter] = useState<
     | 'all'
     | 'service_rendered'
@@ -801,6 +804,10 @@ export default function GosuslugiAnalyticsView() {
         }
       }
 
+      if (masterSicilLookup.size > 0 && !matchesSicilLookup(masterSicilLookup, item.sicil_no, item.pasaport_no, item.application_no)) {
+        return false;
+      }
+
       if (q) {
         const histText = (item.history || [])
           .map((h) => `${h.application_no} ${h.status} ${h.detail} ${h.event_at}`)
@@ -844,6 +851,7 @@ export default function GosuslugiAnalyticsView() {
     masterDateQuick,
     masterDateFrom,
     masterDateTo,
+    masterSicilLookup,
   ]);
 
   const exportMasterListToExcel = (customList?: MasterList3088Item[], filePrefix = 'Pondera_VKS_Listesi') => {
@@ -2386,14 +2394,22 @@ export default function GosuslugiAnalyticsView() {
 
               {/* Filter Grid: Search + Status + Error/Refusal Sub-Category + PC + Region + Citizenship */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-                <div className="relative min-w-0 lg:col-span-2">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={masterSearch}
-                    onChange={(e) => setMasterSearch(e.target.value)}
-                    placeholder="Sicil, Заявка №, Ad Soyad, Pasaport, RNR, Hata/Red ara..."
-                    className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                <div className="min-w-0 lg:col-span-2 flex items-center gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={masterSearch}
+                      onChange={(e) => setMasterSearch(e.target.value)}
+                      placeholder="Sicil, Заявка №, Ad Soyad, Pasaport, RNR, Hata/Red ara..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <SicilPasteButton
+                    activeSicils={masterPastedSicils}
+                    onApply={(list) => setMasterPastedSicils(list)}
+                    onClear={() => setMasterPastedSicils([])}
+                    compact
                   />
                 </div>
 

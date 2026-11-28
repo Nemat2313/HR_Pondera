@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
+import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
 
 interface BridgeStatus {
   status: 'online' | 'offline';
@@ -179,6 +180,8 @@ export default function GosuslugiRegistrationPanel({
   const [loadingList, setLoadingList] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
+  const [pastedSicils, setPastedSicils] = useState<string[]>([]);
+  const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [docFilter, setDocFilter] = useState<'all' | 'ready' | 'missing'>('all');
   const [copiedSicils, setCopiedSicils] = useState(false);
 
@@ -630,6 +633,9 @@ export default function GosuslugiRegistrationPanel({
   const filteredWorkers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return workers.filter((w) => {
+      if (pastedSicilLookup.size > 0 && !matchesSicilLookup(pastedSicilLookup, w.sicil, w.passportNumber)) {
+        return false;
+      }
       if (q) {
         const hay = `${w.sicil} ${w.adSoyad} ${w.famRu} ${w.imyaRu} ${w.citizenship} ${w.project}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -639,7 +645,7 @@ export default function GosuslugiRegistrationPanel({
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workers, search, docFilter, docScanMap]);
+  }, [workers, search, docFilter, docScanMap, pastedSicilLookup]);
 
   const toggleAll = () => {
     if (selectedIds.size === filteredWorkers.length && filteredWorkers.length > 0) {
@@ -879,6 +885,25 @@ export default function GosuslugiRegistrationPanel({
               className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl w-60 text-slate-900 dark:text-slate-100"
             />
           </div>
+
+          <SicilPasteButton
+            activeSicils={pastedSicils}
+            onApply={(list) => {
+              const lookup = buildSicilLookupSet(list);
+              setPastedSicils(list);
+              const matchedIds = workers
+                .filter((w) => matchesSicilLookup(lookup, w.sicil, w.passportNumber))
+                .map((w) => w.id);
+              setSelectedIds(new Set(matchedIds));
+              setFeedback({
+                type: 'info',
+                text: `${list.length} sicilden ${matchedIds.length} kişi eşleştirilip seçildi.`,
+              });
+            }}
+            onClear={() => setPastedSicils([])}
+            lang={lang}
+            compact
+          />
 
           <select
             value={docFilter}
