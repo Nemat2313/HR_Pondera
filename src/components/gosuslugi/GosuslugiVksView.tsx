@@ -987,6 +987,25 @@ export default function GosuslugiVksView({
     return true;
   };
 
+  const canDownloadExcel = user?.role === 'admin' || user?.role === 'hr_specialist';
+
+  const requireExcelDownloadPermission = (actionLabelTr: string, actionLabelRu?: string): boolean => {
+    if (!canDownloadExcel) {
+      showPermissionDenied({
+        actionLabelTr,
+        actionLabelRu,
+        titleTr: 'Yetkisiz İşlem — Admin veya Personelci Yetkisi Gerekli',
+        titleRu: 'Недостаточно прав — Требуется роль Администратора или Кадровика',
+        messageTr:
+          'Gosuslugi robotları sayfasında Excel indirme işlemi yalnızca Admin ve Personelci (İK Uzmanı) rollerine sahip kullanıcılar tarafından yapılabilir.',
+        messageRu:
+          'Выгрузка Excel на странице роботов Госуслуг доступна только пользователям с ролью Администратора (Admin) или Кадровика (HR).',
+      });
+      return false;
+    }
+    return true;
+  };
+
   const requireAdminPermission = (actionLabelTr: string, actionLabelRu?: string): boolean => {
     if (!isAdmin) {
       showPermissionDenied({ actionLabelTr, actionLabelRu });
@@ -3504,6 +3523,7 @@ export default function GosuslugiVksView({
   };
 
   const handleExportExcel = () => {
+    if (!requireExcelDownloadPermission('Gosuslugi VKS Excel İndirme', 'Выгрузка Excel ВКС')) return;
     if (workers.length === 0) {
       exportGosuslugiVksExcel([getSample933532Record()]);
       showNotice(
@@ -4853,43 +4873,47 @@ export default function GosuslugiVksView({
               <span>{lang === 'ru' ? 'Из базы' : 'Sistemden Çek'}</span>
             </button>
 
-            <button
-              onClick={handleExportExcel}
-              className="h-8 px-2.5 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
-            >
-              <Download className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
-              <span>{lang === 'ru' ? 'Экспорт' : 'Excel İndir'}</span>
-            </button>
+            {canDownloadExcel && (
+              <>
+                <button
+                  onClick={handleExportExcel}
+                  className="h-8 px-2.5 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
+                  <span>{lang === 'ru' ? 'Экспорт' : 'Excel İndir'}</span>
+                </button>
 
-            <a
-              href={`/api/gosuslugi/master-list/export-errors?mode=only_data_errors&computer=${activeComputerFilter}${selectedQuarter ? `&quarter=${encodeURIComponent(selectedQuarter)}` : ''}`}
-              download
-              title="SADECE bizim eksik/hatalı girdiğimiz veri hatalarını (ИНН, РНР, Blank, Sözleşme Tarihi) açıklamalı ve renkli şablon formatında indir"
-              className="h-8 px-2.5 rounded-lg border border-amber-300/90 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-900 dark:text-amber-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition no-underline"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              <span>{lang === 'ru' ? 'Шаблон Ошибок Данных' : 'Veri Hatalı Şablon'}</span>
-            </a>
+                <a
+                  href={`/api/gosuslugi/master-list/export-errors?mode=only_data_errors&computer=${activeComputerFilter}${selectedQuarter ? `&quarter=${encodeURIComponent(selectedQuarter)}` : ''}`}
+                  download
+                  title="SADECE bizim eksik/hatalı girdiğimiz veri hatalarını (ИНН, РНР, Blank, Sözleşme Tarihi) açıklamalı ve renkli şablon formatında indir"
+                  className="h-8 px-2.5 rounded-lg border border-amber-300/90 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-900 dark:text-amber-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition no-underline"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>{lang === 'ru' ? 'Шаблон Ошибок Данных' : 'Veri Hatalı Şablon'}</span>
+                </a>
 
-            <a
-              href={`/api/gosuslugi/master-list/export-errors?computer=${activeComputerFilter}${selectedQuarter ? `&quarter=${encodeURIComponent(selectedQuarter)}` : ''}`}
-              download
-              title="Tüm Hatalı (Ошибка / Eksik Veri) kayıtları şablon formatında indir"
-              className="h-8 px-2.5 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-800 dark:text-slate-100 font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer transition no-underline"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-              <span>{lang === 'ru' ? 'Шаблон Всех Ошибок' : 'Tüm Hatalı Şablon'}</span>
-            </a>
+                <a
+                  href={`/api/gosuslugi/master-list/export-errors?computer=${activeComputerFilter}${selectedQuarter ? `&quarter=${encodeURIComponent(selectedQuarter)}` : ''}`}
+                  download
+                  title="Tüm Hatalı (Ошибка / Eksik Veri) kayıtları şablon formatında indir"
+                  className="h-8 px-2.5 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-800 dark:text-slate-100 font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer transition no-underline"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                  <span>{lang === 'ru' ? 'Шаблон Всех Ошибок' : 'Tüm Hatalı Şablon'}</span>
+                </a>
 
-            <a
-              href={`/api/gosuslugi/master-list/export-errors?mode=refused&computer=${activeComputerFilter}${selectedQuarter ? `&quarter=${encodeURIComponent(selectedQuarter)}` : ''}`}
-              download
-              title="Услуга отказана (МВД Red) alan kayıtları şablon formatında indir"
-              className="h-8 px-2.5 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-orange-50 dark:hover:bg-orange-950/40 text-slate-800 dark:text-slate-100 font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer transition no-underline"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-              <span>{lang === 'ru' ? 'Шаблон Отказов' : 'Red Şablon'}</span>
-            </a>
+                <a
+                  href={`/api/gosuslugi/master-list/export-errors?mode=refused&computer=${activeComputerFilter}${selectedQuarter ? `&quarter=${encodeURIComponent(selectedQuarter)}` : ''}`}
+                  download
+                  title="Услуга отказана (МВД Red) alan kayıtları şablon formatında indir"
+                  className="h-8 px-2.5 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-orange-50 dark:hover:bg-orange-950/40 text-slate-800 dark:text-slate-100 font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer transition no-underline"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                  <span>{lang === 'ru' ? 'Шаблон Отказов' : 'Red Şablon'}</span>
+                </a>
+              </>
+            )}
 
             <a
               href={isAdmin ? '/api/gosuslugi/pdf/zip?type=receipt' : '#'}

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
+import { getSessionUserFromRequest } from '@/lib/auth';
 import { matchesEffectiveRegion, matchesProjectScope } from '@/lib/regionSiteHelper';
 import {
   ensureVksQuarterlyArchiveAndState,
@@ -610,6 +611,17 @@ function classifyGosuslugiErrorId(statusText: string, detailText = ''): string {
 
 export async function GET(request: Request) {
   try {
+    const sessionUser = getSessionUserFromRequest(request);
+    if (!sessionUser || (sessionUser.role !== 'admin' && sessionUser.role !== 'hr_specialist')) {
+      return NextResponse.json(
+        {
+          error:
+            'Gosuslugi Excel indirme yetkisi yalnızca Admin ve Personelci (İK Uzmanı) rollerine aittir.',
+        },
+        { status: 403 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const computerFilter = searchParams.get('computer') || 'all';
     const errorCategoryFilter = (searchParams.get('errorCategory') || 'all').trim();

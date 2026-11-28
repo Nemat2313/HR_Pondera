@@ -293,6 +293,24 @@ export default function GosuslugiAnalyticsView() {
     return true;
   };
 
+  const canDownloadExcel = user?.role === 'admin' || user?.role === 'hr_specialist';
+
+  const requireExcelDownloadPermission = (actionLabelTr: string): boolean => {
+    if (!canDownloadExcel) {
+      showPermissionDenied({
+        actionLabelTr,
+        titleTr: 'Yetkisiz İşlem — Admin veya Personelci Yetkisi Gerekli',
+        titleRu: 'Недостаточно прав — Требуется роль Администратора или Кадровика',
+        messageTr:
+          'Gosuslugi robotları sayfasında Excel indirme işlemi yalnızca Admin ve Personelci (İK Uzmanı) rollerine sahip kullanıcılar tarafından yapılabilir.',
+        messageRu:
+          'Выгрузка Excel на странице роботов Госуслуг доступна только пользователям с ролью Администратора (Admin) или Кадровика (HR).',
+      });
+      return false;
+    }
+    return true;
+  };
+
   const requireAdminPermission = (actionLabelTr: string): boolean => {
     if (!isAdmin) {
       showPermissionDenied({ actionLabelTr });
@@ -829,6 +847,7 @@ export default function GosuslugiAnalyticsView() {
   ]);
 
   const exportMasterListToExcel = (customList?: MasterList3088Item[], filePrefix = 'Pondera_VKS_Listesi') => {
+    if (!requireExcelDownloadPermission('Gosuslugi VKS Excel İndirme')) return;
     const targetList = customList || filteredMaster3088;
     if (!targetList.length) return;
     const rows = targetList.map((item) => ({
@@ -878,6 +897,7 @@ export default function GosuslugiAnalyticsView() {
   };
 
   const exportItemsToExcel = (itemsToExport: EnrichedSubmission[], filePrefix = 'Gosuslugi_VKS_Rapor') => {
+    if (!requireExcelDownloadPermission('Gosuslugi VKS Excel Rapor İndirme')) return;
     if (!itemsToExport.length) return;
     const rows = itemsToExport.map((item, idx) => ({
       'Sıra': idx + 1,
@@ -1838,14 +1858,16 @@ export default function GosuslugiAnalyticsView() {
                       <span className="text-sm text-slate-900 dark:text-white font-normal">
                         {masterSummaryCounts.total.toLocaleString('tr-TR')}
                       </span>
-                      <button
-                        onClick={() => exportMasterListToExcel()}
-                        className="ml-1 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-normal flex items-center gap-1 cursor-pointer transition-colors"
-                        title="Tüm VKS Listesini Excel olarak indir"
-                      >
-                        <Download className="w-3 h-3" />
-                        Excel
-                      </button>
+                      {canDownloadExcel && (
+                        <button
+                          onClick={() => exportMasterListToExcel()}
+                          className="ml-1 px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-normal flex items-center gap-1 cursor-pointer transition-colors"
+                          title="Tüm VKS Listesini Excel olarak indir"
+                        >
+                          <Download className="w-3 h-3" />
+                          Excel
+                        </button>
+                      )}
                     </div>
 
                     <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-xs">
@@ -1942,7 +1964,7 @@ export default function GosuslugiAnalyticsView() {
                               %{row.pct}
                             </span>
 
-                            {row.actionType === 'excel_rendered' && row.value > 0 && (
+                            {row.actionType === 'excel_rendered' && row.value > 0 && canDownloadExcel && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1961,15 +1983,17 @@ export default function GosuslugiAnalyticsView() {
 
                             {row.actionType === 'refused_template' && (
                               <div className="flex items-center gap-1.5">
-                                <a
-                                  href="/api/gosuslugi/master-list/export-errors?mode=refused&computer=all"
-                                  download
-                                  className="px-2.5 py-1 rounded-lg text-[11px] font-normal bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1 no-underline transition-colors"
-                                  title="МВД Red (Услуга отказана) kayıtlarını renkli VKS şablonu olarak indir"
-                                >
-                                  <Download className="w-3 h-3 text-orange-600" />
-                                  Şablon İndir
-                                </a>
+                                {canDownloadExcel && (
+                                  <a
+                                    href="/api/gosuslugi/master-list/export-errors?mode=refused&computer=all"
+                                    download
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-normal bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1 no-underline transition-colors"
+                                    title="МВД Red (Услуга отказана) kayıtlarını renkli VKS şablonu olarak indir"
+                                  >
+                                    <Download className="w-3 h-3 text-orange-600" />
+                                    Şablon İndir
+                                  </a>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setActiveMainTab('refusals')}
@@ -1982,15 +2006,17 @@ export default function GosuslugiAnalyticsView() {
 
                             {row.actionType === 'error_template' && (
                               <div className="flex items-center gap-1.5">
-                                <a
-                                  href={errorTemplateExportUrl}
-                                  download
-                                  className="px-2.5 py-1 rounded-lg text-[11px] font-normal bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1 no-underline transition-colors"
-                                  title="Hatalı (Ошибка) kayıtları renkli VKS şablonu olarak indir"
-                                >
-                                  <Download className="w-3 h-3 text-rose-600" />
-                                  Şablon İndir
-                                </a>
+                                {canDownloadExcel && (
+                                  <a
+                                    href={errorTemplateExportUrl}
+                                    download
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-normal bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1 no-underline transition-colors"
+                                    title="Hatalı (Ошибка) kayıtları renkli VKS şablonu olarak indir"
+                                  >
+                                    <Download className="w-3 h-3 text-rose-600" />
+                                    Şablon İndir
+                                  </a>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setActiveMainTab('errors')}
@@ -2003,7 +2029,7 @@ export default function GosuslugiAnalyticsView() {
 
                             {row.actionType === 'excel_mvd_not_found' && (
                               <div className="flex items-center gap-1.5">
-                                {row.value > 0 && (
+                                {row.value > 0 && canDownloadExcel && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2345,14 +2371,16 @@ export default function GosuslugiAnalyticsView() {
                     </button>
                   )}
 
-                  <button
-                    onClick={() => exportMasterListToExcel()}
-                    disabled={filteredMaster3088.length === 0}
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 hover:bg-emerald-200/80 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-950 dark:text-emerald-100 shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
-                    Excel İndir ({filteredMaster3088.length})
-                  </button>
+                  {canDownloadExcel && (
+                    <button
+                      onClick={() => exportMasterListToExcel()}
+                      disabled={filteredMaster3088.length === 0}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 hover:bg-emerald-200/80 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-950 dark:text-emerald-100 shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+                      Excel İndir ({filteredMaster3088.length})
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -3014,25 +3042,29 @@ export default function GosuslugiAnalyticsView() {
                     {showRefusalFindings ? 'Analiz Bulgularını Gizle' : 'МВД Analiz Bulguları'}
                   </button>
 
-                  <button
-                    onClick={() =>
-                      exportItemsToExcel(allRefusedItems, 'Pondera_VKS_Usluga_Otkazana_Detayli_Rapor')
-                    }
-                    disabled={!s.totalRefusedMvd}
-                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Detaylı Excel İndir ({s.totalRefusedMvd ?? 0})
-                  </button>
+                  {canDownloadExcel && (
+                    <>
+                      <button
+                        onClick={() =>
+                          exportItemsToExcel(allRefusedItems, 'Pondera_VKS_Usluga_Otkazana_Detayli_Rapor')
+                        }
+                        disabled={!s.totalRefusedMvd}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Detaylı Excel İndir ({s.totalRefusedMvd ?? 0})
+                      </button>
 
-                  <a
-                    href="/api/gosuslugi/master-list/export-errors?mode=refused&computer=all"
-                    download
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-orange-300 dark:border-orange-500/40 bg-orange-100/90 hover:bg-orange-200/85 dark:bg-orange-500/20 dark:hover:bg-orange-500/30 text-orange-950 dark:text-orange-100 flex items-center gap-1.5 no-underline shadow-2xs"
-                  >
-                    <Download className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300" />
-                    Renkli VKS Şablon İndir ({s.totalRefusedMvd ?? 0})
-                  </a>
+                      <a
+                        href="/api/gosuslugi/master-list/export-errors?mode=refused&computer=all"
+                        download
+                        className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-orange-300 dark:border-orange-500/40 bg-orange-100/90 hover:bg-orange-200/85 dark:bg-orange-500/20 dark:hover:bg-orange-500/30 text-orange-950 dark:text-orange-100 flex items-center gap-1.5 no-underline shadow-2xs"
+                      >
+                        <Download className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300" />
+                        Renkli VKS Şablon İndir ({s.totalRefusedMvd ?? 0})
+                      </a>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -3106,24 +3138,28 @@ export default function GosuslugiAnalyticsView() {
                               Listede Gör
                             </button>
 
-                            <button
-                              onClick={() =>
-                                exportItemsToExcel(cat.items, `Pondera_VKS_Red_${cat.id}`)
-                              }
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              Excel ({cat.count})
-                            </button>
+                            {canDownloadExcel && (
+                              <>
+                                <button
+                                  onClick={() =>
+                                    exportItemsToExcel(cat.items, `Pondera_VKS_Red_${cat.id}`)
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  Excel ({cat.count})
+                                </button>
 
-                            <a
-                              href={`/api/gosuslugi/master-list/export-errors?mode=refused&refusalCategory=${encodeURIComponent(cat.id)}&computer=all`}
-                              download
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-orange-300 dark:border-orange-500/40 bg-orange-100/90 hover:bg-orange-200/85 dark:bg-orange-500/20 dark:hover:bg-orange-500/30 text-orange-950 dark:text-orange-100 flex items-center gap-1 no-underline shadow-2xs"
-                            >
-                              <Download className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300" />
-                              Şablon İndir
-                            </a>
+                                <a
+                                  href={`/api/gosuslugi/master-list/export-errors?mode=refused&refusalCategory=${encodeURIComponent(cat.id)}&computer=all`}
+                                  download
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-orange-300 dark:border-orange-500/40 bg-orange-100/90 hover:bg-orange-200/85 dark:bg-orange-500/20 dark:hover:bg-orange-500/30 text-orange-950 dark:text-orange-100 flex items-center gap-1 no-underline shadow-2xs"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-orange-700 dark:text-orange-300" />
+                                  Şablon İndir
+                                </a>
+                              </>
+                            )}
 
                             <button
                               onClick={() =>
@@ -3224,35 +3260,39 @@ export default function GosuslugiAnalyticsView() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() =>
-                      exportItemsToExcel(allErrorItems, 'Pondera_VKS_Tum_Hatalar_Detayli_Rapor')
-                    }
-                    disabled={allErrorItems.length === 0}
-                    className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Detaylı Excel İndir ({allErrorItems.length})
-                  </button>
+                  {canDownloadExcel && (
+                    <>
+                      <button
+                        onClick={() =>
+                          exportItemsToExcel(allErrorItems, 'Pondera_VKS_Tum_Hatalar_Detayli_Rapor')
+                        }
+                        disabled={allErrorItems.length === 0}
+                        className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Detaylı Excel İndir ({allErrorItems.length})
+                      </button>
 
-                  <a
-                    href={dataErrorTemplateExportUrl}
-                    download
-                    title="Gosuslugi portal ve timeout hatalarını hariç tutarak SADECE bizim eksik/hatalı girdiğimiz (ИНН, РНР, Blank, Sözleşme Tarihi) kayıtları açıklamalı ve renkli şablon olarak indir"
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-amber-300 dark:border-amber-500/40 bg-amber-100/90 hover:bg-amber-200/85 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-950 dark:text-amber-100 flex items-center gap-1.5 no-underline shadow-2xs"
-                  >
-                    <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300" />
-                    Sadece Veri Hatalı Şablon İndir (ИНН / РНР / Tarih)
-                  </a>
+                      <a
+                        href={dataErrorTemplateExportUrl}
+                        download
+                        title="Gosuslugi portal ve timeout hatalarını hariç tutarak SADECE bizim eksik/hatalı girdiğimiz (ИНН, РНР, Blank, Sözleşme Tarihi) kayıtları açıklamalı ve renkli şablon olarak indir"
+                        className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-amber-300 dark:border-amber-500/40 bg-amber-100/90 hover:bg-amber-200/85 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-950 dark:text-amber-100 flex items-center gap-1.5 no-underline shadow-2xs"
+                      >
+                        <Download className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300" />
+                        Sadece Veri Hatalı Şablon İndir (ИНН / РНР / Tarih)
+                      </a>
 
-                  <a
-                    href={errorTemplateExportUrl}
-                    download
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-rose-300 dark:border-rose-500/40 bg-rose-100/85 hover:bg-rose-200/80 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-950 dark:text-rose-100 flex items-center gap-1.5 no-underline shadow-2xs"
-                  >
-                    <Download className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300" />
-                    Tüm Ошибка Şablon İndir ({allErrorItems.length})
-                  </a>
+                      <a
+                        href={errorTemplateExportUrl}
+                        download
+                        className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-rose-300 dark:border-rose-500/40 bg-rose-100/85 hover:bg-rose-200/80 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-950 dark:text-rose-100 flex items-center gap-1.5 no-underline shadow-2xs"
+                      >
+                        <Download className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300" />
+                        Tüm Ошибка Şablon İndir ({allErrorItems.length})
+                      </a>
+                    </>
+                  )}
 
                   {allErrorItems.length > 0 && (
                     <button
@@ -3323,24 +3363,28 @@ export default function GosuslugiAnalyticsView() {
                               Listede Gör
                             </button>
 
-                            <button
-                              onClick={() =>
-                                exportItemsToExcel(cat.items, `Pondera_VKS_Hata_${cat.id}`)
-                              }
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              Excel ({cat.count})
-                            </button>
+                            {canDownloadExcel && (
+                              <>
+                                <button
+                                  onClick={() =>
+                                    exportItemsToExcel(cat.items, `Pondera_VKS_Hata_${cat.id}`)
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  Excel ({cat.count})
+                                </button>
 
-                            <a
-                              href={`/api/gosuslugi/master-list/export-errors?mode=only_oshibka&errorCategory=${encodeURIComponent(cat.id)}&computer=all`}
-                              download
-                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-rose-300 dark:border-rose-500/40 bg-rose-100/85 hover:bg-rose-200/80 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-950 dark:text-rose-100 flex items-center gap-1 no-underline shadow-2xs"
-                            >
-                              <Download className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300" />
-                              Şablon İndir
-                            </a>
+                                <a
+                                  href={`/api/gosuslugi/master-list/export-errors?mode=only_oshibka&errorCategory=${encodeURIComponent(cat.id)}&computer=all`}
+                                  download
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-rose-300 dark:border-rose-500/40 bg-rose-100/85 hover:bg-rose-200/80 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-950 dark:text-rose-100 flex items-center gap-1 no-underline shadow-2xs"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300" />
+                                  Şablon İndir
+                                </a>
+                              </>
+                            )}
 
                             <button
                               onClick={() =>

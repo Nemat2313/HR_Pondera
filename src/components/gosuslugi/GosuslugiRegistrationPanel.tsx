@@ -171,7 +171,8 @@ export default function GosuslugiRegistrationPanel({
   onOpenChrome,
   isLaunchingChrome,
 }: GosuslugiRegistrationPanelProps) {
-  const { getAuthHeaders } = useAuth();
+  const { user, getAuthHeaders, showPermissionDenied } = useAuth();
+  const canDownloadExcel = user?.role === 'admin' || user?.role === 'hr_specialist';
   const { lang } = useLanguage();
 
   const [workers, setWorkers] = useState<RegistrationWorkerRow[]>([]);
@@ -312,6 +313,19 @@ export default function GosuslugiRegistrationPanel({
   }, []);
 
   const handleDownloadTemplate = () => {
+    if (!canDownloadExcel) {
+      showPermissionDenied({
+        actionLabelTr: 'Gosuslugi Registre Excel İndirme',
+        actionLabelRu: 'Выгрузка Excel шаблона регистрации',
+        titleTr: 'Yetkisiz İşlem — Admin veya Personelci Yetkisi Gerekli',
+        titleRu: 'Недостаточно прав — Требуется роль Администратора или Кадровика',
+        messageTr:
+          'Gosuslugi robotları sayfasında Excel indirme işlemi yalnızca Admin ve Personelci (İK Uzmanı) rollerine sahip kullanıcılar tarafından yapılabilir.',
+        messageRu:
+          'Выгрузка Excel на странице роботов Госуслуг доступна только пользователям с ролью Администратора (Admin) или Кадровика (HR).',
+      });
+      return;
+    }
     const sourceRows =
       selectedIds.size > 0
         ? workers.filter((w) => selectedIds.has(w.id))
@@ -675,15 +689,17 @@ export default function GosuslugiRegistrationPanel({
             <span>Chrome Aç</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleDownloadTemplate}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-700 cursor-pointer"
-            title="Tüm Gosuslugi soruları ve adres sütunlarıyla hazır Excel şablonunu indir"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Şablon İndir (.xlsx)</span>
-          </button>
+          {canDownloadExcel && (
+            <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-700 cursor-pointer"
+              title="Tüm Gosuslugi soruları ve adres sütunlarıyla hazır Excel şablonunu indir"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Şablon İndir (.xlsx)</span>
+            </button>
+          )}
 
           <button
             type="button"

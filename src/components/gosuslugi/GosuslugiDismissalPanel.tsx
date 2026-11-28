@@ -873,7 +873,22 @@ export default function GosuslugiDismissalPanel({
     );
   };
 
+  const canDownloadExcel = user?.role === 'admin' || user?.role === 'hr_specialist';
+
   const handleExportExcel = () => {
+    if (!canDownloadExcel) {
+      showPermissionDenied({
+        actionLabelTr: 'Gosuslugi Excel İndirme',
+        actionLabelRu: 'Выгрузка Excel Госуслуги',
+        titleTr: 'Yetkisiz İşlem — Admin veya Personelci Yetkisi Gerekli',
+        titleRu: 'Недостаточно прав — Требуется роль Администратора или Кадровика',
+        messageTr:
+          'Gosuslugi robotları sayfasında Excel indirme işlemi yalnızca Admin ve Personelci (İK Uzmanı) rollerine sahip kullanıcılar tarafından yapılabilir.',
+        messageRu:
+          'Выгрузка Excel на странице роботов Госуслуг доступна только пользователям с ролью Администратора (Admin) или Кадровика (HR).',
+      });
+      return;
+    }
     const excelDefaults = {
       patentRegion,
       patentRegionFull,
@@ -1206,14 +1221,16 @@ export default function GosuslugiDismissalPanel({
               </span>
             </button>
 
-            {/* Export Excel */}
-            <button
-              onClick={handleExportExcel}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{lang === 'ru' ? 'Экспорт / Шаблон Excel' : 'Excel İndir / Şablon'}</span>
-            </button>
+            {/* Export Excel (Admin & Personelci only) */}
+            {canDownloadExcel && (
+              <button
+                onClick={handleExportExcel}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{lang === 'ru' ? 'Экспорт / Шаблон Excel' : 'Excel İndir / Şablon'}</span>
+              </button>
+            )}
 
             {/* Sample Record */}
             <button
