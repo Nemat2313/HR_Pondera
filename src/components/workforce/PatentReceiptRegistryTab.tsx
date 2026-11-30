@@ -16,6 +16,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  PonderaInlineFnsInnModal,
+  PonderaReceiptLightboxModal,
+} from './PatentReceiptToolsModals';
 
 export interface PonderaReceiptBatchRow {
   id: string;
@@ -74,6 +78,16 @@ export interface PonderaReceiptRegistryRow {
   next_year_pushed_at: string;
   receipt_file_id: string;
   created_at: string;
+  sicil_no?: string;
+  verified_fns_inn?: string;
+  fns_inn_status?: string;
+  fns_inn_verified_at?: string;
+  fns_inn_screenshot?: string;
+  dogum_tarihi?: string;
+  pasaport_seri?: string;
+  pasaport_no?: string;
+  pasaport_verilis?: string;
+  uyruk?: string;
 }
 
 interface Props {
@@ -109,6 +123,8 @@ export default function PatentReceiptRegistryTab({
   const [pushingId, setPushingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [edits, setEdits] = useState<Record<string, { full_name?: string }>>({});
+  const [lightboxRowId, setLightboxRowId] = useState<string | null>(null);
+  const [innVerifyRowId, setInnVerifyRowId] = useState<string | null>(null);
 
   const kpis = useMemo(() => {
     const totalCount = rows.length;
@@ -229,24 +245,35 @@ export default function PatentReceiptRegistryTab({
           kbk: row.kbk,
           recipientInn: row.recipient_inn,
           oktmo: row.oktmo,
+          lang: isRu ? 'ru' : 'tr',
         }),
       });
       const data = await res.json();
       if (data?.success) {
-        setNotice({ type: 'success', text: data.message || '1C aktarımı başarılı.' });
+        setNotice({ type: 'success', text: data.message || L('1C aktarımı başarılı.', 'Успешно отправлено в 1С.') });
         onRefresh();
         return true;
       } else {
-        setNotice({ type: 'error', text: data?.message || '1C aktarım hatası.' });
+        setNotice({ type: 'error', text: data?.message || L('1C aktarım hatası.', 'Ошибка отправки в 1С.') });
         onRefresh();
         return false;
       }
     } catch {
-      setNotice({ type: 'error', text: 'Sunucu bağlantı hatası.' });
+      setNotice({ type: 'error', text: L('Sunucu bağlantı hatası.', 'Ошибка соединения с сервером.') });
       return false;
     } finally {
       setPushingId(null);
     }
+  };
+
+  const handleSaveRegistryInn = async (rowId: string, newInn: string) => {
+    await fetch('/api/patent-ndfl', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ action: 'update_registry_inn', id: rowId, receiptInn: newInn }),
+    });
+    setNotice({ type: 'success', text: L('Fiş ИНН güncellendi.', 'ИНН чека обновлён.') });
+    onRefresh();
   };
 
   const handleBulkPush = async (mode: 'current_year' | 'next_year') => {
@@ -282,7 +309,7 @@ export default function PatentReceiptRegistryTab({
       const res = await fetch('/api/patent-ndfl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ action: 'post_1c_receipt', refKey: row.onec_ref_key, registryId: row.id }),
+        body: JSON.stringify({ action: 'post_1c_receipt', refKey: row.onec_ref_key, registryId: row.id, lang: isRu ? 'ru' : 'tr' }),
       });
       const data = await res.json();
       setNotice({ type: data?.success ? 'success' : 'error', text: data?.message || '' });
@@ -645,132 +672,178 @@ export default function PatentReceiptRegistryTab({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-[11px]">
-              <thead className="bg-slate-50 dark:bg-slate-900 border-b text-slate-500">
+            <table className="w-full text-left text-[13px]">
+              <thead className="bg-slate-50 dark:bg-slate-900 border-b text-slate-600 dark:text-slate-300 text-xs font-bold">
                 <tr>
-                  <th className="py-2 px-2.5">
+                  <th className="py-2.5 px-2.5">
                     <input
                       type="checkbox"
+                      className="w-4 h-4 cursor-pointer"
                       checked={filteredRows.length > 0 && filteredRows.every((r) => selectedIds.has(r.id))}
                       onChange={(e) =>
                         setSelectedIds(e.target.checked ? new Set(filteredRows.map((r) => r.id)) : new Set())
                       }
                     />
                   </th>
-                  <th className="py-2 px-2.5">Fiş &amp; Tarih</th>
-                  <th className="py-2 px-2.5">Ad Soyad (ФИО) &amp; ИНН</th>
-                  <th className="py-2 px-2.5 text-right">Maliyet</th>
-                  <th className="py-2 px-2.5 text-right">2026 / 2027</th>
-                  <th className="py-2 px-2.5">Durum &amp; 1C</th>
-                  <th className="py-2 px-2.5 text-right">İşlem</th>
+                  <th className="py-2.5 px-2.5">{L('Fiş & Tarih', 'Чек и дата')}</th>
+                  <th className="py-2.5 px-2.5">{L('Ad Soyad (ФИО) & ИНН / ФНС', 'ФИО и ИНН / ФНС')}</th>
+                  <th className="py-2.5 px-2.5 text-right">{L('Maliyet', 'Сумма')}</th>
+                  <th className="py-2.5 px-2.5 text-right">2026 / 2027</th>
+                  <th className="py-2.5 px-2.5">{L('Durum & 1C', 'Статус 1С')}</th>
+                  <th className="py-2.5 px-2.5 text-right">{L('İşlem', 'Действие')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredRows.map((row) => {
                   const isBusy = pushingId === row.id;
+                  const cleanFns = String(row.verified_fns_inn || '').replace(/\D/g, '');
+                  const cleanRec = String(row.receipt_inn || '').replace(/\D/g, '');
+                  const clean1c = String(row.employee_inn_1c || '').replace(/\D/g, '');
                   return (
-                    <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
-                      <td className="py-2 px-2.5">
+                    <tr
+                      key={row.id}
+                      className={
+                        row.status === 'error' || row.inn_status === 'mismatch'
+                          ? 'bg-rose-50/50 dark:bg-rose-950/20 hover:bg-rose-50/80'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-slate-900/40'
+                      }
+                    >
+                      <td className="py-2.5 px-2.5 align-top">
                         <input
                           type="checkbox"
+                          className="w-4 h-4 mt-0.5 cursor-pointer"
                           checked={selectedIds.has(row.id)}
                           onChange={() => toggleSelect(row.id)}
                         />
                       </td>
-                      <td className="py-2 px-2.5 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 align-top whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
-                          {row.receipt_file_id ? (
-                            <a
-                              href={`/api/patent-ndfl?action=receipt_file&id=${encodeURIComponent(row.receipt_file_id)}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 text-indigo-600 hover:underline font-bold"
-                            >
-                              <Paperclip className="w-3 h-3" />#{row.page_number}
-                            </a>
-                          ) : (
-                            <span className="text-slate-400">#{row.page_number}</span>
-                          )}
-                          <span className="font-mono font-semibold">{row.op_date}</span>
+                          <button
+                            type="button"
+                            onClick={() => setLightboxRowId(row.id)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-bold cursor-pointer ${
+                              row.receipt_file_id
+                                ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-400'
+                            }`}
+                            title={L("Sunucudaki fişi aç ve ИНН'yi kontrol et", 'Открыть чек с сервера и сверить ИНН')}
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />#{row.page_number}
+                          </button>
+                          <span className="font-mono text-xs font-semibold">{row.op_date}</span>
                         </div>
-                        <p className="text-[9.5px] text-slate-400 truncate max-w-[130px]">{row.batch_file_name}</p>
+                        <p className="text-[11px] text-slate-400 truncate max-w-[150px] mt-1">{row.batch_file_name}</p>
                       </td>
-                      <td className="py-2 px-2.5 min-w-[210px]">
+                      <td className="py-2.5 px-2.5 align-top min-w-[250px]">
                         {row.status === 'error' && !row.onec_doc_number ? (
                           <input
                             value={edits[row.id]?.full_name ?? row.full_name}
                             onChange={(e) =>
                               setEdits((prev) => ({ ...prev, [row.id]: { full_name: e.target.value } }))
                             }
-                            className="w-full px-1.5 py-0.5 rounded border border-rose-300 bg-white dark:bg-slate-950 text-xs font-semibold"
+                            className="w-full px-2 py-1 rounded-lg border border-rose-300 bg-white dark:bg-slate-950 text-xs font-semibold"
                           />
                         ) : (
-                          <div className="font-bold">{row.full_name}</div>
+                          <div className="font-bold text-[13px]">{row.full_name}</div>
                         )}
-                        <div className="text-[10px] font-mono text-slate-500">
-                          {row.tabel_no && <span className="text-emerald-600 font-bold mr-2">#{row.tabel_no}</span>}
-                          {row.receipt_inn && <span>ИНН: {row.receipt_inn}</span>}
-                          {row.employee_inn_1c && row.inn_status === 'mismatch' && (
-                            <span className="text-rose-600 font-bold ml-1.5">≠ 1С: {row.employee_inn_1c}</span>
+                        <div className="text-xs font-mono text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1">
+                          {row.tabel_no && <span className="text-emerald-600 font-bold">#{row.tabel_no}</span>}
+                          {row.receipt_inn && (
+                            <span>
+                              {L('Fiş ИНН', 'Чек ИНН')}: {row.receipt_inn}
+                            </span>
+                          )}
+                          {clean1c && row.inn_status === 'mismatch' && (
+                            <span className="text-rose-600 font-bold">≠ 1С: {clean1c}</span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          {cleanFns && (
+                            <span className="inline-flex items-center gap-1 text-xs font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-md px-2 py-0.5 font-bold">
+                              ✓ ФНС: {cleanFns}
+                              {clean1c && cleanFns === clean1c && cleanRec !== cleanFns && (
+                                <span className="font-sans text-[11px] text-amber-700 dark:text-amber-300">
+                                  ({L('ФНС = 1C', 'ФНС = 1С')})
+                                </span>
+                              )}
+                              {cleanRec && cleanFns === cleanRec && clean1c && clean1c !== cleanFns && (
+                                <span className="font-sans text-[11px] text-rose-700 dark:text-rose-300">
+                                  ({L('ФНС = Fiş', 'ФНС = Чек')})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                          {(row.inn_status === 'mismatch' || !cleanFns) && (
+                            <button
+                              type="button"
+                              onClick={() => setInnVerifyRowId(row.id)}
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold cursor-pointer border ${
+                                row.inn_status === 'mismatch'
+                                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600'
+                                  : 'bg-white dark:bg-slate-900 border-indigo-300 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50'
+                              }`}
+                            >
+                              🔍 {L('ФНС ИНН', 'ФНС ИНН')}
+                            </button>
                           )}
                         </div>
                       </td>
-                      <td className="py-2 px-2.5 text-right font-mono font-bold whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 align-top text-right font-mono font-bold whitespace-nowrap">
                         {fmtRub(row.original_amount)}
                       </td>
-                      <td className="py-2 px-2.5 text-right font-mono whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 align-top text-right font-mono text-xs whitespace-nowrap">
                         {Number(row.amount_current_year || 0) > 0 && (
-                          <div className="text-emerald-700 dark:text-emerald-400">
+                          <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
                             {row.source_year}: {fmtRub(row.amount_current_year)}
                           </div>
                         )}
                         {Number(row.amount_next_year || 0) > 0 && (
-                          <div className="text-violet-700 dark:text-violet-400">
+                          <div className="text-violet-700 dark:text-violet-400 font-semibold">
                             {row.source_year + 1}: {fmtRub(row.amount_next_year)}
                           </div>
                         )}
                       </td>
-                      <td className="py-2 px-2.5 max-w-[260px]">
+                      <td className="py-2.5 px-2.5 align-top max-w-[290px]">
                         <div className="space-y-1">
                           {row.onec_doc_number && (
                             <span
-                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${
                                 row.onec_posted
                                   ? 'bg-emerald-100 text-emerald-700'
                                   : 'bg-sky-100 text-sky-700'
                               }`}
                             >
                               {row.onec_posted
-                                ? `✓ Проведён (${row.onec_doc_number})`
-                                : `📝 Taslak (${row.onec_doc_number})`}
+                                ? `✓ ${L('Onaylı', 'Проведён')} (${row.onec_doc_number})`
+                                : `📝 ${L('Taslak', 'Черновик')} (${row.onec_doc_number})`}
                             </span>
                           )}
                           {row.next_year_doc_number ? (
-                            <span className="inline-block ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-100 text-violet-700">
-                              ✓ 2027 1C ({row.next_year_doc_number})
+                            <span className="inline-block ml-1 px-2 py-0.5 rounded-md text-xs font-bold bg-violet-100 text-violet-700">
+                              ✓ 2027 1С ({row.next_year_doc_number})
                             </span>
                           ) : Number(row.amount_next_year || 0) > 0 ? (
-                            <span className="inline-block ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-100 text-violet-700">
-                              ⏳ 2027 Bekliyor
+                            <span className="inline-block ml-1 px-2 py-0.5 rounded-md text-xs font-bold bg-violet-100 text-violet-700">
+                              ⏳ {L('2027 Bekliyor', 'Ожидает 2027 г.')}
                             </span>
                           ) : null}
                           {(row.status === 'error' || (!row.onec_doc_number && row.onec_push_message)) && (
-                            <div className="text-[10px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded px-1.5 py-1 whitespace-normal break-words">
-                              {row.onec_push_message || 'Hata — kontrol edin'}
+                            <div className="text-xs leading-snug text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1.5 whitespace-normal break-words">
+                              {row.onec_push_message || L('Hata — kontrol edin', 'Ошибка — проверьте данные')}
                             </div>
                           )}
                         </div>
                       </td>
-                      <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 align-top text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           {Number(row.amount_current_year || 0) > 0 && !row.onec_doc_number && (
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => pushSingle(row, 'current_year')}
-                              className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
-                              {isBusy ? '…' : pushMode === 'draft' ? 'Taslak 1C' : 'Onaylı 1C'}
+                              {isBusy ? '…' : pushMode === 'draft' ? L('Taslak 1C', 'Черновик') : L('Onaylı 1C', 'Провести')}
                             </button>
                           )}
                           {row.onec_doc_number && !row.onec_posted && row.onec_ref_key && (
@@ -778,9 +851,9 @@ export default function PatentReceiptRegistryTab({
                               type="button"
                               disabled={isBusy}
                               onClick={() => handlePostDraft(row)}
-                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
-                              {isBusy ? '…' : 'Onayla'}
+                              {isBusy ? '…' : L('Onayla', 'Провести')}
                             </button>
                           )}
                           {Number(row.amount_next_year || 0) > 0 && !row.next_year_doc_number && (
@@ -788,19 +861,19 @@ export default function PatentReceiptRegistryTab({
                               type="button"
                               disabled={isBusy}
                               onClick={() => pushSingle(row, 'next_year')}
-                              className="px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
-                              {isBusy ? '…' : '2027 → 1C'}
+                              {isBusy ? '…' : '2027 → 1С'}
                             </button>
                           )}
                           {!row.onec_doc_number && !row.next_year_doc_number && (
                             <button
                               type="button"
                               onClick={() => handleDelete(row)}
-                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
-                              title="Sil"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                              title={L('Sil', 'Удалить')}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           )}
                         </div>
@@ -813,6 +886,79 @@ export default function PatentReceiptRegistryTab({
           </div>
         )}
       </div>
+
+      {/* Top-layer Receipt Lightbox Modal */}
+      {(() => {
+        const lbRow = lightboxRowId ? rows.find((r) => r.id === lightboxRowId) : null;
+        return (
+          <PonderaReceiptLightboxModal
+            open={Boolean(lbRow)}
+            isRu={isRu}
+            target={
+              lbRow
+                ? {
+                    title: lbRow.full_name || L('Patent Ödeme Fişi', 'Чек оплаты патента'),
+                    pageNumber: lbRow.page_number,
+                    opDate: lbRow.op_date,
+                    amount: lbRow.original_amount,
+                    receiptFileUrl: lbRow.receipt_file_id
+                      ? `/api/patent-ndfl?action=receipt_file&id=${encodeURIComponent(lbRow.receipt_file_id)}`
+                      : undefined,
+                    receiptInn: lbRow.receipt_inn,
+                    employeeInn1c: lbRow.employee_inn_1c,
+                    verifiedFnsInn: lbRow.verified_fns_inn,
+                    fnsInnVerifiedAt: lbRow.fns_inn_verified_at,
+                    fnsInnScreenshot: lbRow.fns_inn_screenshot,
+                    innStatus: lbRow.inn_status,
+                  }
+                : null
+            }
+            onClose={() => setLightboxRowId(null)}
+            onSaveReceiptInn={(newInn) => {
+              if (lbRow) return handleSaveRegistryInn(lbRow.id, newInn);
+            }}
+            onOpenInnVerify={() => {
+              if (lbRow) setInnVerifyRowId(lbRow.id);
+            }}
+          />
+        );
+      })()}
+
+      {/* Top-layer Inline FNS INN Verification Sub-Modal */}
+      {(() => {
+        const vRow = innVerifyRowId ? rows.find((r) => r.id === innVerifyRowId) : null;
+        return (
+          <PonderaInlineFnsInnModal
+            open={Boolean(vRow)}
+            isRu={isRu}
+            getAuthHeaders={getAuthHeaders}
+            target={
+              vRow
+                ? {
+                    fullName: vRow.full_name,
+                    sicilNo: vRow.sicil_no || vRow.tabel_no,
+                    receiptInn: vRow.receipt_inn,
+                    employeeInn1c: vRow.employee_inn_1c,
+                    verifiedFnsInn: vRow.verified_fns_inn,
+                    dogumTarihi: vRow.dogum_tarihi,
+                    pasaportSeri: vRow.pasaport_seri,
+                    pasaportNo: vRow.pasaport_no,
+                    pasaportVerilis: vRow.pasaport_verilis,
+                    uyruk: vRow.uyruk,
+                  }
+                : null
+            }
+            onClose={() => setInnVerifyRowId(null)}
+            onVerified={async ({ inn, applyToReceipt }) => {
+              if (vRow && applyToReceipt) {
+                await handleSaveRegistryInn(vRow.id, inn);
+              } else {
+                onRefresh();
+              }
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

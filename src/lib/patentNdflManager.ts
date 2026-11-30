@@ -1759,6 +1759,7 @@ export async function create1cPatentReceipt(
     postDoc?: boolean;
     expectedInn?: string;
     forceIgnoreInnMismatch?: boolean;
+    lang?: 'ru' | 'tr';
     attachment?: {
       fileName: string;
       mimeType: string;
@@ -1776,9 +1777,11 @@ export async function create1cPatentReceipt(
   inn1c?: string;
   message: string;
 }> {
+  const isRu = params.lang === 'ru';
+  const M = (tr: string, ru: string) => (isRu ? ru : tr);
   const cfg = getPatentODataConfig(db);
   if (!cfg.odataUrl || !cfg.username || !cfg.password) {
-    return { success: false, message: '1C OData ayarları eksik.' };
+    return { success: false, message: M('1C OData ayarları eksik.', 'Не заполнены настройки 1С OData.') };
   }
   const auth = 'Basic ' + Buffer.from(`${cfg.username}:${cfg.password}`).toString('base64');
   const headers = { Authorization: auth, Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -1889,7 +1892,10 @@ export async function create1cPatentReceipt(
     if (!fizKey) {
       return {
         success: false,
-        message: `1C'de "${params.fullName}"${cleanExpectedInn ? ` (ИНН: ${cleanExpectedInn})` : ''} bulunamadı — 1C «Физические лица» kartındaki ad-soyad yazılışını veya ИНН bilgisini kontrol edin.`,
+        message: M(
+          `1C'de "${params.fullName}"${cleanExpectedInn ? ` (ИНН: ${cleanExpectedInn})` : ''} bulunamadı — 1C «Физические лица» kartındaki ad-soyad yazılışını veya ИНН bilgisini kontrol edin.`,
+          `В 1С не найден сотрудник «${params.fullName}»${cleanExpectedInn ? ` (ИНН: ${cleanExpectedInn})` : ''} — проверьте ФИО или ИНН в справочнике «Физические лица» 1С.`
+        ),
       };
     }
     if (
@@ -1901,7 +1907,10 @@ export async function create1cPatentReceipt(
       return {
         success: false,
         inn1c,
-        message: `⛔ ИНН uyuşmazlığı! Fiş ИНН (${cleanExpectedInn}) ≠ 1C ИНН (${inn1c}) — vergi riski nedeniyle gönderim engellendi.`,
+        message: M(
+          `⛔ ИНН uyuşmazlığı! Fiş ИНН (${cleanExpectedInn}) ≠ 1C ИНН (${inn1c} · ${fizObj?.Description || ''}) — fişi açıp ИНН'yi kontrol edin.`,
+          `⛔ Несовпадение ИНН! ИНН в чеке (${cleanExpectedInn}) ≠ ИНН в 1С (${inn1c} · ${fizObj?.Description || ''}) — откройте чек и проверьте ИНН через ФНС.`
+        ),
       };
     }
 
@@ -1948,39 +1957,23 @@ export async function create1cPatentReceipt(
     });
     const createTxt = await createRes.text().catch(() => '');
     if (!createRes.ok) {
-      return { success: false, message: `1C belge oluşturma hatası (HTTP ${createRes.status}): ${createTxt.slice(0, 260)}` };
+      return {
+        success: false,
+        message: M(
+          `1C belge oluşturma hatası (HTTP ${createRes.status}): ${createTxt.slice(0, 260)}`,
+          `Ошибка создания документа в 1С (HTTP ${createRes.status}): ${createTxt.slice(0, 260)}`
+        ),
+      };
     }
     const created: any = JSON.parse(createTxt);
     const refKey = String(created?.Ref_Key || '');
     const docNum = String(created?.Number || '');
 
-    // 3b. Attach split receipt file to 1C (БСП 3.1: Catalog_...ПрисоединенныеФайлы + InformationRegister_ДвоичныеДанныеФайлов)
+    // 3b. Attach split receipt file to 1C ONLY when БСП 3.1 InformationRegister_ДвоичныеДанныеФайлов is available in OData
     let attachedIn1C = false;
     let attachMessage = '';
     if (refKey && params.attachment?.base64Data) {
       try {
-        const extRaw = (params.attachment.fileName.split('.').pop() || '').toLowerCase();
-        const extClean =
-          extRaw === 'png' || extRaw === 'jpg' || extRaw === 'jpeg' || extRaw === 'pdf'
-            ? extRaw === 'jpeg'
-              ? 'jpg'
-              : extRaw
-            : params.attachment.mimeType.includes('png')
-            ? 'png'
-            : params.attachment.mimeType.includes('jpeg')
-            ? 'jpg'
-            : 'pdf';
-        const safeNamePart = String(fizObj?.Description || params.fullName || 'Чек')
-          .trim()
-          .split(/\s+/)
-          .slice(0, 2)
-          .join('_')
-          .slice(0, 45);
-        const desc = `Чек_Патент_${(params.opDate || nowIso.slice(0, 10)).slice(0, 10)}_${safeNamePart}`.slice(0, 100);
-        const sizeBytes = Number(params.attachment.sizeBytes) || Math.floor((params.attachment.base64Data.length * 3) / 4);
-        const xdtoXml = `<base64Binary xmlns="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${params.attachment.base64Data}</base64Binary>`;
-        const xdtoB64 = Buffer.from(xdtoXml, 'utf8').toString('base64');
-
         let binRegAvailable = false;
         let binRegField = 'ДвоичныеДанныеФайла';
         let binRegPrefType = 'application/octet-stream';
@@ -2005,91 +1998,129 @@ export async function create1cPatentReceipt(
           }
         } catch {}
 
-        const baseAttPayload: Record<string, any> = {
-          Description: desc,
-          ВладелецФайла_Key: refKey,
-          ДатаСоздания: nowIso,
-          ДатаМодификацииУниверсальная: nowIso,
-          Зашифрован: false,
-          ИндексКартинки: extClean === 'pdf' ? 3 : 42,
-          ПодписанЭП: false,
-          Размер: sizeBytes,
-          Расширение: extClean,
-          СтатусИзвлеченияТекста: 'НеИзвлечен',
-          ТипХраненияФайла: 'ВИнформационнойБазе',
-          ХранитьВерсии: false,
-        };
+        if (!binRegAvailable) {
+          attachedIn1C = false;
+          attachMessage = M(
+            "1C:Fresh OData ikili dosya kaydına izin vermediği için 1C'de bozuk ek oluşturulmadı — orijinal fiş Pondera arşivinde saklandı.",
+            '1С:Фреш OData не публикует регистр двоичных данных файлов (пустое вложение не создано) — оригинал чека сохранён в архиве Pondera.'
+          );
+        } else {
+          const extRaw = (params.attachment.fileName.split('.').pop() || '').toLowerCase();
+          const extClean =
+            extRaw === 'png' || extRaw === 'jpg' || extRaw === 'jpeg' || extRaw === 'pdf'
+              ? extRaw === 'jpeg'
+                ? 'jpg'
+                : extRaw
+              : params.attachment.mimeType.includes('png')
+              ? 'png'
+              : params.attachment.mimeType.includes('jpeg')
+              ? 'jpg'
+              : 'pdf';
+          const safeNamePart = String(fizObj?.Description || params.fullName || 'Чек')
+            .trim()
+            .split(/\s+/)
+            .slice(0, 2)
+            .join('_')
+            .slice(0, 45);
+          const desc = `Чек_Патент_${(params.opDate || nowIso.slice(0, 10)).slice(0, 10)}_${safeNamePart}`.slice(0, 100);
+          const sizeBytes = Number(params.attachment.sizeBytes) || Math.floor((params.attachment.base64Data.length * 3) / 4);
+          const xdtoXml = `<base64Binary xmlns="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${params.attachment.base64Data}</base64Binary>`;
+          const xdtoB64 = Buffer.from(xdtoXml, 'utf8').toString('base64');
 
-        let attRes = await fetch(
-          `${base}/${encodeURI('Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы')}?$format=json`,
-          {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              ...baseAttPayload,
-              ФайлХранилище_Type: 'application/octet-stream',
-              ФайлХранилище_Base64Data: params.attachment.base64Data,
-            }),
-          }
-        );
-        if (!attRes.ok) {
-          attRes = await fetch(
+          const baseAttPayload: Record<string, any> = {
+            Description: desc,
+            ВладелецФайла_Key: refKey,
+            ДатаСоздания: nowIso,
+            ДатаМодификацииУниверсальная: nowIso,
+            Зашифрован: false,
+            ИндексКартинки: extClean === 'pdf' ? 3 : 42,
+            ПодписанЭП: false,
+            Размер: sizeBytes,
+            Расширение: extClean,
+            СтатусИзвлеченияТекста: 'НеИзвлечен',
+            ТипХраненияФайла: 'ВИнформационнойБазе',
+            ХранитьВерсии: false,
+          };
+
+          let attRes = await fetch(
             `${base}/${encodeURI('Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы')}?$format=json`,
             {
               method: 'POST',
               headers,
               body: JSON.stringify({
                 ...baseAttPayload,
-                ФайлХранилище_Type: 'application/xml+xdto',
-                ФайлХранилище_Base64Data: xdtoB64,
+                ФайлХранилище_Type: 'application/octet-stream',
+                ФайлХранилище_Base64Data: params.attachment.base64Data,
               }),
             }
           );
-        }
-
-        if (attRes.ok) {
-          const attCreated: any = await attRes.json().catch(() => ({}));
-          const attRefKey = String(attCreated?.Ref_Key || '');
-          let binRegWritten = false;
-          let binRegErr = '';
-          if (attRefKey && binRegAvailable) {
-            const tryBinPost = async (useType: string, useData: string) =>
-              fetch(`${base}/${encodeURI('InformationRegister_ДвоичныеДанныеФайлов')}?$format=json`, {
+          if (!attRes.ok) {
+            attRes = await fetch(
+              `${base}/${encodeURI('Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы')}?$format=json`,
+              {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({
-                  Файл: attRefKey,
-                  Файл_Type: 'StandardODATA.Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы',
-                  [`${binRegField}_Type`]: useType,
-                  [`${binRegField}_Base64Data`]: useData,
+                  ...baseAttPayload,
+                  ФайлХранилище_Type: 'application/xml+xdto',
+                  ФайлХранилище_Base64Data: xdtoB64,
                 }),
-              });
-            const firstIsXdto = binRegPrefType.includes('xdto');
-            let br = await tryBinPost(
-              firstIsXdto ? 'application/xml+xdto' : 'application/octet-stream',
-              firstIsXdto ? xdtoB64 : params.attachment.base64Data
+              }
             );
-            if (!br.ok) {
-              br = await tryBinPost(
-                firstIsXdto ? 'application/octet-stream' : 'application/xml+xdto',
-                firstIsXdto ? params.attachment.base64Data : xdtoB64
-              );
-            }
-            if (br.ok) binRegWritten = true;
-            else binRegErr = (await br.text().catch(() => '')).slice(0, 140);
           }
-          attachedIn1C = binRegAvailable ? binRegWritten : true;
-          attachMessage = binRegWritten
-            ? `Fiş 1C belge ekine + ДвоичныеДанныеФайлов kaydına yüklendi (${desc}.${extClean})`
-            : binRegAvailable
-            ? `1C kart oluşturuldu ancak ДвоичныеДанныеФайлов yazılamadı (${binRegErr}) — fiş Pondera arşivinde saklandı.`
-            : `1C kart oluşturuldu (${desc}.${extClean}); 1C:Fresh OData'da ДвоичныеДанныеФайлов kapalıysa fiş Pondera reestrinden açılabilir.`;
-        } else {
-          const atTxt = await attRes.text().catch(() => '');
-          attachMessage = `1C ek yükleme uyarısı (HTTP ${attRes.status}): ${atTxt.slice(0, 160)}`;
+
+          if (attRes.ok) {
+            const attCreated: any = await attRes.json().catch(() => ({}));
+            const attRefKey = String(attCreated?.Ref_Key || '');
+            let binRegWritten = false;
+            let binRegErr = '';
+            if (attRefKey) {
+              const tryBinPost = async (useType: string, useData: string) =>
+                fetch(`${base}/${encodeURI('InformationRegister_ДвоичныеДанныеФайлов')}?$format=json`, {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({
+                    Файл: attRefKey,
+                    Файл_Type: 'StandardODATA.Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы',
+                    [`${binRegField}_Type`]: useType,
+                    [`${binRegField}_Base64Data`]: useData,
+                  }),
+                });
+              const firstIsXdto = binRegPrefType.includes('xdto');
+              let br = await tryBinPost(
+                firstIsXdto ? 'application/xml+xdto' : 'application/octet-stream',
+                firstIsXdto ? xdtoB64 : params.attachment.base64Data
+              );
+              if (!br.ok) {
+                br = await tryBinPost(
+                  firstIsXdto ? 'application/octet-stream' : 'application/xml+xdto',
+                  firstIsXdto ? params.attachment.base64Data : xdtoB64
+                );
+              }
+              if (br.ok) {
+                binRegWritten = true;
+              } else {
+                binRegErr = (await br.text().catch(() => '')).slice(0, 140);
+                await fetch(
+                  `${base}/${encodeURI(`Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы(guid'${attRefKey}')`)}?$format=json`,
+                  { method: 'PATCH', headers, body: JSON.stringify({ DeletionMark: true }) }
+                ).catch(() => null);
+              }
+            }
+            attachedIn1C = binRegWritten;
+            attachMessage = binRegWritten
+              ? M(`Fiş 1C belge ekine yüklendi (${desc}.${extClean})`, `Чек прикреплён в 1С (${desc}.${extClean})`)
+              : M(
+                  `1C ikili dosya kaydı yazılamadığı için bozuk ek silindi (${binRegErr}) — orijinal fiş Pondera arşivinde saklandı.`,
+                  `Регистр двоичных данных 1С не принял файл (${binRegErr}) — оригинал чека сохранён в архиве Pondera.`
+                );
+          }
         }
       } catch (attErr: any) {
-        attachMessage = `1C ek yükleme hatası: ${attErr?.message || String(attErr)}`;
+        attachMessage = M(
+          `1C ek yükleme uyarısı: ${attErr?.message || String(attErr)}`,
+          `Предупреждение вложения 1С: ${attErr?.message || String(attErr)}`
+        );
       }
     }
 
@@ -2112,8 +2143,14 @@ export async function create1cPatentReceipt(
           attachedIn1C,
           attachMessage,
           message: isLock
-            ? `Taslak olarak 1C'ye kaydedildi (№ ${docNum})${attachedIn1C ? ' · 📎 Fiş 1C ekine eklendi' : ''} · ${Number(params.amount).toLocaleString('ru-RU')} ₽ — Dönem kilidi nedeniyle muhasebe 1C'de «Провести» yapabilir.`
-            : `Taslak olarak 1C'ye kaydedildi (№ ${docNum})${attachedIn1C ? ' · 📎 Fiş 1C ekine eklendi' : ''} — Post HTTP ${postRes.status}`,
+            ? M(
+                `Taslak olarak 1C'ye kaydedildi (№ ${docNum}) · ${Number(params.amount).toLocaleString('ru-RU')} ₽ — Dönem kilidi nedeniyle muhasebe 1C'de «Провести» yapabilir.`,
+                `Сохранён как Черновик в 1С (№ ${docNum}) · ${Number(params.amount).toLocaleString('ru-RU')} ₽ — дата запрета редактирования.`
+              )
+            : M(
+                `Taslak olarak 1C'ye kaydedildi (№ ${docNum}) — Post HTTP ${postRes.status}`,
+                `Сохранён как Черновик в 1С (№ ${docNum}) — Post HTTP ${postRes.status}`
+              ),
         };
       }
     }
@@ -2125,10 +2162,18 @@ export async function create1cPatentReceipt(
       posted,
       attachedIn1C,
       attachMessage,
-      message: `1C'ye patent fişi başarıyla girildi${posted ? ' ve onaylandı (Проведён)' : ''}${attachedIn1C ? ' · 📎 Fiş 1C ekine eklendi' : ''}: № ${docNum} · ${Number(params.amount).toLocaleString('ru-RU')} ₽ (${params.comment})`,
+      message: posted
+        ? M(
+            `1C'ye patent fişi girildi ve onaylandı (Проведён): № ${docNum} · ${Number(params.amount).toLocaleString('ru-RU')} ₽`,
+            `Чек загружен и проведён в 1С: № ${docNum} · ${Number(params.amount).toLocaleString('ru-RU')} ₽`
+          )
+        : M(
+            `1C'ye TASLAK (Черновик) kaydedildi (№ ${docNum}) · ${Number(params.amount).toLocaleString('ru-RU')} ₽ — Muhasebe 1C'de «Провести» yapabilir.`,
+            `Сохранён ЧЕРНОВИК в 1С (№ ${docNum}) · ${Number(params.amount).toLocaleString('ru-RU')} ₽ — бухгалтер может провести в 1С.`
+          ),
     };
   } catch (err: any) {
-    return { success: false, message: `1C yazma hatası: ${err?.message || String(err)}` };
+    return { success: false, message: M(`1C yazma hatası: ${err?.message || String(err)}`, `Ошибка записи в 1С: ${err?.message || String(err)}`) };
   }
 }
 
@@ -2174,17 +2219,20 @@ export async function delete1cPatentReceipt(
 
 export async function post1cPatentReceipt(
   db: DbLike,
-  refKey: string
+  refKey: string,
+  lang?: 'ru' | 'tr'
 ): Promise<{ success: boolean; posted: boolean; message: string }> {
+  const isRu = lang === 'ru';
+  const M = (tr: string, ru: string) => (isRu ? ru : tr);
   const cfg = getPatentODataConfig(db);
   if (!cfg.odataUrl || !cfg.username || !cfg.password) {
-    return { success: false, posted: false, message: '1C OData ayarları eksik.' };
+    return { success: false, posted: false, message: M('1C OData ayarları eksik.', 'Не заполнены настройки 1С OData.') };
   }
   const auth = 'Basic ' + Buffer.from(`${cfg.username}:${cfg.password}`).toString('base64');
   const headers = { Authorization: auth, Accept: 'application/json', 'Content-Type': 'application/json' };
   const base = cfg.odataUrl.replace(/\/+$/, '');
   const cleanKey = String(refKey || '').replace(/[^a-fA-F0-9-]/g, '');
-  if (!cleanKey) return { success: false, posted: false, message: 'Geçersiz Ref_Key.' };
+  if (!cleanKey) return { success: false, posted: false, message: M('Geçersiz Ref_Key.', 'Некорректный Ref_Key.') };
   try {
     const postRes = await fetch(
       `${base}/${encodeURI(`Document_АвансовыйПлатежИностранцаПоНДФЛ(guid'${cleanKey}')/Post()`)}`,
@@ -2195,10 +2243,10 @@ export async function post1cPatentReceipt(
       success: postRes.ok,
       posted: postRes.ok,
       message: postRes.ok
-        ? '1C belgesi onaylandı (Проведён).'
-        : `1C onay hatası (HTTP ${postRes.status}): ${pt.slice(0, 180)}`,
+        ? M('1C belgesi onaylandı (Проведён).', 'Документ проведён в 1С.')
+        : M(`1C onay hatası (HTTP ${postRes.status}): ${pt.slice(0, 180)}`, `Ошибка проведения в 1С (HTTP ${postRes.status}): ${pt.slice(0, 180)}`),
     };
   } catch (err: any) {
-    return { success: false, posted: false, message: `1C onay hatası: ${err?.message || String(err)}` };
+    return { success: false, posted: false, message: M(`1C onay hatası: ${err?.message || String(err)}`, `Ошибка проведения в 1С: ${err?.message || String(err)}`) };
   }
 }

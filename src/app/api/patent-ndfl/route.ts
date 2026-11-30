@@ -25,9 +25,161 @@ import {
   upsertPatentNdflRecord,
   validatePatentReceiptRequisites,
 } from '@/lib/patentNdflManager';
+import { ensureInnSnilsTable } from '@/lib/innSnilsManager';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+interface EmployeeInnFnsLookup {
+  sicil_no: string;
+  ad_soyad: string;
+  tam_adi_kiril: string;
+  uyruk: string;
+  dogum_tarihi: string;
+  pasaport_seri: string;
+  pasaport_no: string;
+  pasaport_verilis: string;
+  verified_fns_inn: string;
+  fns_inn_status: string;
+  fns_inn_verified_at: string;
+  fns_inn_screenshot: string;
+}
+
+function buildEmployeeInnLookup(db: ReturnType<typeof getDb>) {
+  const bySicil = new Map<string, EmployeeInnFnsLookup>();
+  const byNormName = new Map<string, EmployeeInnFnsLookup>();
+  const byInn = new Map<string, EmployeeInnFnsLookup>();
+  const normK = (v: any) => String(v || '').trim().toUpperCase().replace(/Ё/g, 'Е').replace(/\s+/g, ' ');
+  try {
+    ensureInnSnilsTable(db);
+    const zupBySicil = new Map<string, { doc_series: string; doc_no: string; doc_issue_date: string }>();
+    try {
+      const zRows = db
+        .prepare('SELECT sicil_no, doc_series, doc_no, doc_issue_date FROM zup_official_personnel')
+        .all() as any[];
+      for (const z of zRows) {
+        const s = String(z.sicil_no || '').trim();
+        if (!s) continue;
+        const info = {
+          doc_series: String(z.doc_series || '').trim(),
+          doc_no: String(z.doc_no || '').trim(),
+          doc_issue_date: String(z.doc_issue_date || '').trim(),
+        };
+        zupBySicil.set(s, info);
+        zupBySicil.set(s.replace(/^0+/, ''), info);
+      }
+    } catch {}
+
+    const rows = db
+      .prepare(
+        `SELECT p.sicil_no, p.ad_soyad, p.tam_adi_kiril, p.uyruk, p.dogum_tarihi, p.pasaport_no, p.inn_no, p.all_data_json,
+                v.inn_status, v.verified_inn, v.inn_verified_at, v.inn_screenshot
+         FROM personnel p
+         LEFT JOIN inn_snils_verifications v ON v.sicil_no = p.sicil_no`
+      )
+      .all() as any[];
+
+    for (const r of rows) {
+      let rawPassSeries = '';
+      let rawPassNo = '';
+      let rawPassIssue = '';
+      if (r.all_data_json) {
+        try {
+          const parsed = JSON.parse(r.all_data_json);
+          rawPassSeries = String(parsed['Pasaport Seri No'] || parsed['Pasaport Serisi'] || '').trim();
+          rawPassNo = String(parsed['Pasaport No'] || '').trim();
+          rawPassIssue = String(
+            parsed['Pasaport Düzenleme Tarihi'] ||
+              parsed['Pasaport Veriliş Tarihi'] ||
+              parsed['Pasaport Alış Tarihi'] ||
+              ''
+          ).trim();
+        } catch {}
+      }
+      const sKey = String(r.sicil_no || '').trim();
+      const zInfo = zupBySicil.get(sKey) || zupBySicil.get(sKey.replace(/^0+/, ''));
+      const item: EmployeeInnFnsLookup = {
+        sicil_no: sKey,
+        ad_soyad: String(r.ad_soyad || '').trim(),
+        tam_adi_kiril: String(r.tam_adi_kiril || '').trim(),
+        uyruk: String(r.uyruk || '').trim(),
+        dogum_tarihi: String(r.dogum_tarihi || '').trim(),
+        pasaport_seri: rawPassSeries || zInfo?.doc_series || '',
+        pasaport_no: String(r.pasaport_no || rawPassNo || zInfo?.doc_no || '').trim(),
+        pasaport_verilis: rawPassIssue || zInfo?.doc_issue_date || '',
+        verified_fns_inn: String(r.verified_inn || '').replace(/\D/g, ''),
+        fns_inn_status: String(r.inn_status || ''),
+        fns_inn_verified_at: String(r.inn_verified_at || ''),
+        fns_inn_screenshot: String(r.inn_screenshot || ''),
+      };
+      if (sKey) {
+        bySicil.set(sKey, item);
+        bySicil.set(sKey.replace(/^0+/, ''), item);
+      }
+      const k1 = normK(item.tam_adi_kiril);
+      const k2 = normK(item.ad_soyad);
+      if (k1 && !byNormName.has(k1)) byNormName.set(k1, item);
+      if (k2 && !byNormName.has(k2)) byNormName.set(k2, item);
+      const cleanV = item.verified_fns_inn;
+      if (cleanV.length === 12 && !byInn.has(cleanV)) byInn.set(cleanV, item);
+      const cleanEba = String(r.inn_no || '').replace(/\D/g, '');
+      if (cleanEba.length === 12 && !byInn.has(cleanEba)) byInn.set(cleanEba, item);
+    }
+
+    // Also index standalone verified records even if not currently in personnel
+    const vOnly = db
+      .prepare("SELECT sicil_no, ad_soyad, tam_adi_kiril, inn_status, verified_inn, inn_verified_at, inn_screenshot FROM inn_snils_verifications WHERE verified_inn != ''")
+      .all() as any[];
+    for (const v of vOnly) {
+      const sKey = String(v.sicil_no || '').trim();
+      if (sKey && bySicil.has(sKey)) continue;
+      const item: EmployeeInnFnsLookup = {
+        sicil_no: sKey,
+        ad_soyad: String(v.ad_soyad || '').trim(),
+        tam_adi_kiril: String(v.tam_adi_kiril || '').trim(),
+        uyruk: '',
+        dogum_tarihi: '',
+        pasaport_seri: '',
+        pasaport_no: '',
+        pasaport_verilis: '',
+        verified_fns_inn: String(v.verified_inn || '').replace(/\D/g, ''),
+        fns_inn_status: String(v.inn_status || ''),
+        fns_inn_verified_at: String(v.inn_verified_at || ''),
+        fns_inn_screenshot: String(v.inn_screenshot || ''),
+      };
+      if (sKey) bySicil.set(sKey, item);
+      const k1 = normK(item.tam_adi_kiril);
+      if (k1 && !byNormName.has(k1)) byNormName.set(k1, item);
+      if (item.verified_fns_inn.length === 12 && !byInn.has(item.verified_fns_inn)) {
+        byInn.set(item.verified_fns_inn, item);
+      }
+    }
+  } catch {}
+
+  const find = (opts: { tabelNo?: string; fullName?: string; receiptInn?: string; employeeInn1c?: string }): EmployeeInnFnsLookup | undefined => {
+    const s = String(opts.tabelNo || '').trim();
+    if (s) {
+      const hit = bySicil.get(s) || bySicil.get(s.replace(/^0+/, ''));
+      if (hit) return hit;
+    }
+    const i1 = String(opts.employeeInn1c || '').replace(/\D/g, '');
+    if (i1.length === 12 && byInn.has(i1)) return byInn.get(i1);
+    const ir = String(opts.receiptInn || '').replace(/\D/g, '');
+    if (ir.length === 12 && byInn.has(ir)) return byInn.get(ir);
+    const nn = normK(opts.fullName);
+    if (!nn) return undefined;
+    if (byNormName.has(nn)) return byNormName.get(nn);
+    const words = nn.split(' ').filter((w) => w.length >= 2);
+    if (words.length >= 2) {
+      const pref = `${words[0]} ${words[1]}`;
+      for (const [k, v] of Array.from(byNormName.entries())) {
+        if (k.startsWith(pref)) return v;
+      }
+    }
+    return undefined;
+  };
+  return { find };
+}
 
 export async function GET(request: Request) {
   try {
@@ -573,9 +725,32 @@ export async function GET(request: Request) {
       .prepare('SELECT * FROM patent_receipt_batches ORDER BY created_at DESC LIMIT 200')
       .all() as any[];
 
-    const receiptRegistry = db
+    const innLookup = buildEmployeeInnLookup(db);
+    const rawReceiptRegistry = db
       .prepare('SELECT * FROM patent_receipt_registry ORDER BY created_at DESC LIMIT 3000')
       .all() as any[];
+
+    const receiptRegistry = rawReceiptRegistry.map((row) => {
+      const emp = innLookup.find({
+        tabelNo: row.tabel_no,
+        fullName: row.matched_name_1c || row.full_name,
+        receiptInn: row.receipt_inn,
+        employeeInn1c: row.employee_inn_1c,
+      });
+      return {
+        ...row,
+        sicil_no: emp?.sicil_no || row.tabel_no || '',
+        verified_fns_inn: emp?.verified_fns_inn || '',
+        fns_inn_status: emp?.fns_inn_status || '',
+        fns_inn_verified_at: emp?.fns_inn_verified_at || '',
+        fns_inn_screenshot: emp?.fns_inn_screenshot || '',
+        dogum_tarihi: emp?.dogum_tarihi || '',
+        pasaport_seri: emp?.pasaport_seri || '',
+        pasaport_no: emp?.pasaport_no || '',
+        pasaport_verilis: emp?.pasaport_verilis || '',
+        uyruk: emp?.uyruk || '',
+      };
+    });
 
     return NextResponse.json({
       success: true,
@@ -1204,14 +1379,37 @@ export async function POST(request: Request) {
           }
         } catch {}
 
+        const innLookupScan = buildEmployeeInnLookup(db);
+        const enrichedWithFns = enriched.map((item: any) => {
+          const emp = innLookupScan.find({
+            tabelNo: item.tabel_no,
+            fullName: item.full_name,
+            receiptInn: item.inn,
+            employeeInn1c: item.employee_inn_1c,
+          });
+          return {
+            ...item,
+            sicil_no: emp?.sicil_no || item.tabel_no || '',
+            verified_fns_inn: emp?.verified_fns_inn || '',
+            fns_inn_status: emp?.fns_inn_status || '',
+            fns_inn_verified_at: emp?.fns_inn_verified_at || '',
+            fns_inn_screenshot: emp?.fns_inn_screenshot || '',
+            dogum_tarihi: emp?.dogum_tarihi || '',
+            pasaport_seri: emp?.pasaport_seri || '',
+            pasaport_no: emp?.pasaport_no || '',
+            pasaport_verilis: emp?.pasaport_verilis || '',
+            uyruk: emp?.uyruk || '',
+          };
+        });
+
         return NextResponse.json({
           success: true,
           batchId,
           duplicateWarning: batchDuplicateWarning,
-          count: enriched.length,
+          count: enrichedWithFns.length,
           chunksProcessed: chunks.length,
-          receipts: enriched,
-          message: `${file.name}: ${enriched.length} patent ödeme fişi AI OCR ile okundu ve Fiş Reestrine kaydedildi (${chunks.length} parça).`,
+          receipts: enrichedWithFns,
+          message: `${file.name}: ${enrichedWithFns.length} patent ödeme fişi AI OCR ile okundu ve Fiş Reestrine kaydedildi (${chunks.length} parça).`,
         });
       }
 
@@ -1336,6 +1534,7 @@ export async function POST(request: Request) {
         postDoc: body?.postDoc === true,
         expectedInn: body?.expectedInn ? String(body.expectedInn) : undefined,
         forceIgnoreInnMismatch: Boolean(body?.forceIgnoreInnMismatch),
+        lang: body?.lang === 'ru' ? 'ru' : 'tr',
         attachment,
       });
       const registryId = String(body?.registryId || '').trim();
@@ -1474,7 +1673,7 @@ export async function POST(request: Request) {
     if (action === 'post_1c_receipt') {
       const refKey = String(body?.refKey || '').trim();
       const registryId = String(body?.registryId || '').trim();
-      const res = await post1cPatentReceipt(db, refKey);
+      const res = await post1cPatentReceipt(db, refKey, body?.lang === 'ru' ? 'ru' : 'tr');
       if (res.success && registryId) {
         try {
           db.prepare(`
@@ -1487,6 +1686,40 @@ export async function POST(request: Request) {
         } catch {}
       }
       return NextResponse.json(res, { status: 200 });
+    }
+
+    if (action === 'update_registry_inn') {
+      const id = String(body?.id || '').trim();
+      const receiptInn = String(body?.receiptInn || '').replace(/\D/g, '').slice(0, 12);
+      if (!id) return NextResponse.json({ success: false, message: 'Missing id' }, { status: 400 });
+      const row = db.prepare('SELECT employee_inn_1c, period_status, requisites_ok, onec_doc_number FROM patent_receipt_registry WHERE id = ?').get(id) as any;
+      if (!row) return NextResponse.json({ success: false, message: 'Not found' }, { status: 404 });
+      const inn1c = String(row.employee_inn_1c || '').replace(/\D/g, '');
+      const nextInnStatus =
+        receiptInn.length === 12 && inn1c.length === 12
+          ? receiptInn === inn1c
+            ? 'match'
+            : 'mismatch'
+          : receiptInn.length < 12
+          ? 'missing_receipt_inn'
+          : 'missing_1c_inn';
+      const nextStatus = row.onec_doc_number
+        ? undefined
+        : nextInnStatus === 'mismatch' || !row.requisites_ok
+        ? 'error'
+        : row.period_status === 'next_year_only'
+        ? 'waiting_next_year'
+        : 'ready';
+      if (nextStatus) {
+        db.prepare(
+          'UPDATE patent_receipt_registry SET receipt_inn = ?, inn_status = ?, status = ?, onec_push_message = CASE WHEN ? = \'ready\' THEN \'\' ELSE onec_push_message END, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+        ).run(receiptInn, nextInnStatus, nextStatus, nextStatus, id);
+      } else {
+        db.prepare(
+          'UPDATE patent_receipt_registry SET receipt_inn = ?, inn_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+        ).run(receiptInn, nextInnStatus, id);
+      }
+      return NextResponse.json({ success: true, receipt_inn: receiptInn, inn_status: nextInnStatus, status: nextStatus });
     }
 
     if (action === 'delete_registry_item') {
