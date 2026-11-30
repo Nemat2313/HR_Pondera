@@ -447,6 +447,70 @@ export function ensurePatentNdflTables(db: DbLike): void {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_patent_next_year_queue_yr ON patent_next_year_queue(target_year, norm_name);
+
+    CREATE TABLE IF NOT EXISTS patent_receipt_batches (
+      id TEXT PRIMARY KEY,
+      file_name TEXT NOT NULL DEFAULT '',
+      file_sha256 TEXT NOT NULL DEFAULT '',
+      file_size_bytes INTEGER NOT NULL DEFAULT 0,
+      tax_year INTEGER NOT NULL DEFAULT 2026,
+      total_receipts INTEGER NOT NULL DEFAULT 0,
+      sent_to_1c_count INTEGER NOT NULL DEFAULT 0,
+      deferred_next_year_count INTEGER NOT NULL DEFAULT 0,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      total_amount REAL NOT NULL DEFAULT 0,
+      uploaded_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_patent_receipt_batches_sha ON patent_receipt_batches(file_sha256);
+
+    CREATE TABLE IF NOT EXISTS patent_receipt_registry (
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL DEFAULT '',
+      batch_file_name TEXT NOT NULL DEFAULT '',
+      page_number INTEGER NOT NULL DEFAULT 1,
+      receipt_fingerprint TEXT UNIQUE NOT NULL,
+      source_year INTEGER NOT NULL DEFAULT 2026,
+      target_year INTEGER NOT NULL DEFAULT 2026,
+      full_name TEXT NOT NULL DEFAULT '',
+      norm_name TEXT NOT NULL DEFAULT '',
+      tabel_no TEXT NOT NULL DEFAULT '',
+      employee_matched INTEGER NOT NULL DEFAULT 0,
+      matched_in_1c INTEGER NOT NULL DEFAULT 0,
+      matched_name_1c TEXT NOT NULL DEFAULT '',
+      receipt_inn TEXT NOT NULL DEFAULT '',
+      employee_inn_1c TEXT NOT NULL DEFAULT '',
+      inn_status TEXT NOT NULL DEFAULT 'missing',
+      op_date TEXT NOT NULL DEFAULT '',
+      original_amount REAL NOT NULL DEFAULT 0,
+      amount_current_year REAL NOT NULL DEFAULT 0,
+      amount_next_year REAL NOT NULL DEFAULT 0,
+      period_status TEXT NOT NULL DEFAULT 'current_year',
+      comment_current_year TEXT NOT NULL DEFAULT '',
+      comment_next_year TEXT NOT NULL DEFAULT '',
+      kbk TEXT NOT NULL DEFAULT '',
+      recipient_inn TEXT NOT NULL DEFAULT '',
+      oktmo TEXT NOT NULL DEFAULT '',
+      requisites_ok INTEGER NOT NULL DEFAULT 1,
+      requisites_issues TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'ready',
+      onec_doc_number TEXT NOT NULL DEFAULT '',
+      onec_ref_key TEXT NOT NULL DEFAULT '',
+      onec_posted INTEGER NOT NULL DEFAULT 0,
+      onec_attached INTEGER NOT NULL DEFAULT 0,
+      onec_push_message TEXT NOT NULL DEFAULT '',
+      onec_pushed_at TEXT DEFAULT '',
+      next_year_doc_number TEXT NOT NULL DEFAULT '',
+      next_year_ref_key TEXT NOT NULL DEFAULT '',
+      next_year_posted INTEGER NOT NULL DEFAULT 0,
+      next_year_pushed_at TEXT DEFAULT '',
+      receipt_file_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_patent_receipt_reg_status ON patent_receipt_registry(status);
+    CREATE INDEX IF NOT EXISTS idx_patent_receipt_reg_batch ON patent_receipt_registry(batch_id);
   `);
   try {
     db.exec('ALTER TABLE patent_ndfl_records ADD COLUMN excluded_region_change INTEGER DEFAULT 0');
@@ -1721,41 +1785,112 @@ export async function create1cPatentReceipt(
   const base = cfg.odataUrl.replace(/\/+$/, '');
 
   try {
-    // 1. Resolve ФизическоеЛицо_Key + official ИНН from Catalog_ФизическиеЛица
+    // 1. Resolve ФизическоеЛицо_Key + official ИНН from Catalog_ФизическиеЛица (case-insensitive / Title Case / INN / fuzzy)
     const cleanExpectedInn = String(params.expectedInn || '').replace(/\D/g, '');
-    const cleanName = stripTrailingLatin(params.fullName).replace(/'/g, "''");
-    const fizUrl = `${base}/${encodeURI(`Catalog_ФизическиеЛица?$filter=Description eq '${cleanName}'&$select=Ref_Key,Description,ИНН&$top=5`)}&$format=json`;
-    const fizRes = await fetch(fizUrl, { headers });
-    if (!fizRes.ok) {
-      return { success: false, message: `1C kişi arama hatası (HTTP ${fizRes.status})` };
-    }
-    const fizJson: any = await fizRes.json().catch(() => ({}));
-    let fizObj = fizJson?.value?.[0] || null;
-    if (!fizObj?.Ref_Key && cleanExpectedInn.length === 12) {
-      // Try exact INN match in 1C when name has OCR noise
-      const innRes = await fetch(
-        `${base}/${encodeURI(`Catalog_ФизическиеЛица?$filter=ИНН eq '${cleanExpectedInn}'&$select=Ref_Key,Description,ИНН&$top=3`)}&$format=json`,
-        { headers }
-      ).catch(() => null);
-      if (innRes && innRes.ok) {
-        const ij: any = await innRes.json().catch(() => ({}));
-        fizObj = ij?.value?.[0] || null;
+    const toTitleCase = (s: string) =>
+      s
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join(' ');
+    const nameTokens = (s: string) =>
+      normName(stripTrailingLatin(s))
+        .replace(/[^А-ЯA-Z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 2 && t !== 'УГЛИ' && t !== 'ОГЛЫ' && t !== 'КИЗИ' && t !== 'КЫЗЫ');
+    const scoreNameMatch = (candDesc: string, targetName: string): number => {
+      const cn = normName(stripTrailingLatin(candDesc));
+      const tn = normName(stripTrailingLatin(targetName));
+      if (!cn || !tn) return 0;
+      if (cn === tn) return 100;
+      const ct = nameTokens(candDesc);
+      const tt = nameTokens(targetName);
+      if (ct.length === 0 || tt.length === 0) return 0;
+      let hits = 0;
+      for (const t of tt) {
+        if (
+          ct.some(
+            (c) =>
+              c === t ||
+              (t.length >= 4 && c.length >= 4 && (c.startsWith(t.slice(0, 4)) || t.startsWith(c.slice(0, 4))))
+          )
+        ) {
+          hits++;
+        }
+      }
+      const surnameExact =
+        ct[0] === tt[0] || (ct[0].length >= 4 && tt[0].length >= 4 && ct[0].slice(0, 5) === tt[0].slice(0, 5));
+      return Math.round((hits / Math.max(tt.length, 1)) * 80) + (surnameExact ? 15 : 0);
+    };
+
+    const cleanRaw = stripTrailingLatin(params.fullName).replace(/[\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleanNameEsc = cleanRaw.replace(/'/g, "''");
+    const titleName = toTitleCase(cleanRaw);
+    const titleNameEsc = titleName.replace(/'/g, "''");
+
+    const queryFiz = async (filterExpr: string, top = 10): Promise<any[]> => {
+      try {
+        const r = await fetch(
+          `${base}/${encodeURI(`Catalog_ФизическиеЛица?$filter=${filterExpr}&$select=Ref_Key,Description,ИНН&$top=${top}`)}&$format=json`,
+          { headers }
+        );
+        if (!r.ok) return [];
+        const j: any = await r.json().catch(() => ({}));
+        return Array.isArray(j?.value) ? j.value : [];
+      } catch {
+        return [];
+      }
+    };
+
+    let fizObj: any = null;
+    if (cleanExpectedInn.length === 12) {
+      const byInn = await queryFiz(`ИНН eq '${cleanExpectedInn}'`, 5);
+      if (byInn.length === 1) fizObj = byInn[0];
+      else if (byInn.length > 1) {
+        fizObj = byInn.sort((a, b) => scoreNameMatch(b.Description, cleanRaw) - scoreNameMatch(a.Description, cleanRaw))[0];
       }
     }
-    if (!fizObj?.Ref_Key) {
-      // Fallback substringof
-      const subUrl = `${base}/${encodeURI(`Catalog_ФизическиеЛица?$filter=substringof('${cleanName.split(/\s+/).slice(0, 2).join(' ')}', Description)&$select=Ref_Key,Description,ИНН&$top=5`)}&$format=json`;
-      const subRes = await fetch(subUrl, { headers });
-      const subJson: any = await subRes.json().catch(() => ({}));
-      fizObj =
-        (subJson?.value || []).find((x: any) => normName(stripTrailingLatin(x.Description)) === normName(params.fullName)) ||
-        subJson?.value?.[0] ||
-        null;
+    if (!fizObj?.Ref_Key && titleNameEsc) {
+      fizObj = (await queryFiz(`Description eq '${titleNameEsc}'`, 5))[0] || null;
     }
+    if (!fizObj?.Ref_Key && cleanNameEsc && cleanNameEsc !== titleNameEsc) {
+      fizObj = (await queryFiz(`Description eq '${cleanNameEsc}'`, 5))[0] || null;
+    }
+    const titleWords = titleName.split(/\s+/).filter(Boolean);
+    const rawWords = cleanRaw.split(/\s+/).filter(Boolean);
+    if (!fizObj?.Ref_Key && titleWords.length >= 2) {
+      const first2Title = titleWords.slice(0, 2).join(' ').replace(/'/g, "''");
+      const cands = await queryFiz(`substringof('${first2Title}', Description)`, 15);
+      if (cands.length > 0) {
+        const ranked = cands.map((c) => ({ c, s: scoreNameMatch(c.Description, cleanRaw) })).sort((a, b) => b.s - a.s);
+        if (ranked[0].s >= 55) fizObj = ranked[0].c;
+      }
+    }
+    if (!fizObj?.Ref_Key && titleWords.length >= 1 && titleWords[0].length >= 3) {
+      const surnameTitle = titleWords[0].replace(/'/g, "''");
+      const cands = await queryFiz(`substringof('${surnameTitle}', Description)`, 30);
+      if (cands.length > 0) {
+        const ranked = cands.map((c) => ({ c, s: scoreNameMatch(c.Description, cleanRaw) })).sort((a, b) => b.s - a.s);
+        if (ranked[0].s >= 65) fizObj = ranked[0].c;
+      }
+    }
+    if (!fizObj?.Ref_Key && rawWords.length >= 2) {
+      const first2Raw = rawWords.slice(0, 2).join(' ').replace(/'/g, "''");
+      const cands = await queryFiz(`substringof('${first2Raw}', Description)`, 15);
+      if (cands.length > 0) {
+        const ranked = cands.map((c) => ({ c, s: scoreNameMatch(c.Description, cleanRaw) })).sort((a, b) => b.s - a.s);
+        if (ranked[0].s >= 55) fizObj = ranked[0].c;
+      }
+    }
+
     const fizKey = String(fizObj?.Ref_Key || '');
     const inn1c = String(fizObj?.ИНН || '').replace(/\D/g, '');
     if (!fizKey) {
-      return { success: false, message: `1C'de "${params.fullName}" kişisi bulunamadı.` };
+      return {
+        success: false,
+        message: `1C'de "${params.fullName}"${cleanExpectedInn ? ` (ИНН: ${cleanExpectedInn})` : ''} bulunamadı — 1C «Физические лица» kartındaki ad-soyad yazılışını veya ИНН bilgisini kontrol edin.`,
+      };
     }
     if (
       cleanExpectedInn.length === 12 &&
@@ -1819,20 +1954,58 @@ export async function create1cPatentReceipt(
     const refKey = String(created?.Ref_Key || '');
     const docNum = String(created?.Number || '');
 
-    // 3b. Attach split receipt file to 1C Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы
+    // 3b. Attach split receipt file to 1C (БСП 3.1: Catalog_...ПрисоединенныеФайлы + InformationRegister_ДвоичныеДанныеФайлов)
     let attachedIn1C = false;
     let attachMessage = '';
     if (refKey && params.attachment?.base64Data) {
       try {
         const extRaw = (params.attachment.fileName.split('.').pop() || '').toLowerCase();
-        const extClean = extRaw === 'png' || extRaw === 'jpg' || extRaw === 'jpeg' || extRaw === 'pdf'
-          ? (extRaw === 'jpeg' ? 'jpg' : extRaw)
-          : (params.attachment.mimeType.includes('png') ? 'png' : params.attachment.mimeType.includes('jpeg') ? 'jpg' : 'pdf');
-        const safeNamePart = String(params.fullName || 'Чек').trim().split(/\s+/).slice(0, 2).join('_').slice(0, 45);
+        const extClean =
+          extRaw === 'png' || extRaw === 'jpg' || extRaw === 'jpeg' || extRaw === 'pdf'
+            ? extRaw === 'jpeg'
+              ? 'jpg'
+              : extRaw
+            : params.attachment.mimeType.includes('png')
+            ? 'png'
+            : params.attachment.mimeType.includes('jpeg')
+            ? 'jpg'
+            : 'pdf';
+        const safeNamePart = String(fizObj?.Description || params.fullName || 'Чек')
+          .trim()
+          .split(/\s+/)
+          .slice(0, 2)
+          .join('_')
+          .slice(0, 45);
         const desc = `Чек_Патент_${(params.opDate || nowIso.slice(0, 10)).slice(0, 10)}_${safeNamePart}`.slice(0, 100);
+        const sizeBytes = Number(params.attachment.sizeBytes) || Math.floor((params.attachment.base64Data.length * 3) / 4);
         const xdtoXml = `<base64Binary xmlns="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${params.attachment.base64Data}</base64Binary>`;
         const xdtoB64 = Buffer.from(xdtoXml, 'utf8').toString('base64');
-        const attachPayload = {
+
+        let binRegAvailable = false;
+        let binRegField = 'ДвоичныеДанныеФайла';
+        let binRegPrefType = 'application/octet-stream';
+        try {
+          const probeRes = await fetch(
+            `${base}/${encodeURI('InformationRegister_ДвоичныеДанныеФайлов?$top=1')}&$format=json`,
+            { headers }
+          );
+          if (probeRes.ok) {
+            binRegAvailable = true;
+            const pj: any = await probeRes.json().catch(() => ({}));
+            const sample = pj?.value?.[0];
+            if (sample && typeof sample === 'object') {
+              if ('ДвоичныеДанныеФайла_Type' in sample) {
+                binRegField = 'ДвоичныеДанныеФайла';
+                if (sample.ДвоичныеДанныеФайла_Type) binRegPrefType = String(sample.ДвоичныеДанныеФайла_Type);
+              } else if ('ДвоичныеДанные_Type' in sample) {
+                binRegField = 'ДвоичныеДанные';
+                if (sample.ДвоичныеДанные_Type) binRegPrefType = String(sample.ДвоичныеДанные_Type);
+              }
+            }
+          }
+        } catch {}
+
+        const baseAttPayload: Record<string, any> = {
           Description: desc,
           ВладелецФайла_Key: refKey,
           ДатаСоздания: nowIso,
@@ -1840,25 +2013,77 @@ export async function create1cPatentReceipt(
           Зашифрован: false,
           ИндексКартинки: extClean === 'pdf' ? 3 : 42,
           ПодписанЭП: false,
-          Размер: Number(params.attachment.sizeBytes) || Math.floor((params.attachment.base64Data.length * 3) / 4),
+          Размер: sizeBytes,
           Расширение: extClean,
           СтатусИзвлеченияТекста: 'НеИзвлечен',
           ТипХраненияФайла: 'ВИнформационнойБазе',
-          ФайлХранилище_Type: 'application/xml+xdto',
-          ФайлХранилище_Base64Data: xdtoB64,
           ХранитьВерсии: false,
         };
-        const attRes = await fetch(
+
+        let attRes = await fetch(
           `${base}/${encodeURI('Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы')}?$format=json`,
           {
             method: 'POST',
             headers,
-            body: JSON.stringify(attachPayload),
+            body: JSON.stringify({
+              ...baseAttPayload,
+              ФайлХранилище_Type: 'application/octet-stream',
+              ФайлХранилище_Base64Data: params.attachment.base64Data,
+            }),
           }
         );
+        if (!attRes.ok) {
+          attRes = await fetch(
+            `${base}/${encodeURI('Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы')}?$format=json`,
+            {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                ...baseAttPayload,
+                ФайлХранилище_Type: 'application/xml+xdto',
+                ФайлХранилище_Base64Data: xdtoB64,
+              }),
+            }
+          );
+        }
+
         if (attRes.ok) {
-          attachedIn1C = true;
-          attachMessage = `Fiş 1C belge ekine yüklendi (${desc}.${extClean})`;
+          const attCreated: any = await attRes.json().catch(() => ({}));
+          const attRefKey = String(attCreated?.Ref_Key || '');
+          let binRegWritten = false;
+          let binRegErr = '';
+          if (attRefKey && binRegAvailable) {
+            const tryBinPost = async (useType: string, useData: string) =>
+              fetch(`${base}/${encodeURI('InformationRegister_ДвоичныеДанныеФайлов')}?$format=json`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  Файл: attRefKey,
+                  Файл_Type: 'StandardODATA.Catalog_АвансовыйПлатежИностранцаПоНДФЛПрисоединенныеФайлы',
+                  [`${binRegField}_Type`]: useType,
+                  [`${binRegField}_Base64Data`]: useData,
+                }),
+              });
+            const firstIsXdto = binRegPrefType.includes('xdto');
+            let br = await tryBinPost(
+              firstIsXdto ? 'application/xml+xdto' : 'application/octet-stream',
+              firstIsXdto ? xdtoB64 : params.attachment.base64Data
+            );
+            if (!br.ok) {
+              br = await tryBinPost(
+                firstIsXdto ? 'application/octet-stream' : 'application/xml+xdto',
+                firstIsXdto ? params.attachment.base64Data : xdtoB64
+              );
+            }
+            if (br.ok) binRegWritten = true;
+            else binRegErr = (await br.text().catch(() => '')).slice(0, 140);
+          }
+          attachedIn1C = binRegAvailable ? binRegWritten : true;
+          attachMessage = binRegWritten
+            ? `Fiş 1C belge ekine + ДвоичныеДанныеФайлов kaydına yüklendi (${desc}.${extClean})`
+            : binRegAvailable
+            ? `1C kart oluşturuldu ancak ДвоичныеДанныеФайлов yazılamadı (${binRegErr}) — fiş Pondera arşivinde saklandı.`
+            : `1C kart oluşturuldu (${desc}.${extClean}); 1C:Fresh OData'da ДвоичныеДанныеФайлов kapalıysa fiş Pondera reestrinden açılabilir.`;
         } else {
           const atTxt = await attRes.text().catch(() => '');
           attachMessage = `1C ek yükleme uyarısı (HTTP ${attRes.status}): ${atTxt.slice(0, 160)}`;
@@ -1868,9 +2093,9 @@ export async function create1cPatentReceipt(
       }
     }
 
-    // 4. Post (Провести) the document if requested (default true)
+    // 4. Post (Провести) the document ONLY if explicitly requested (postDoc === true)
     let posted = false;
-    if (refKey && params.postDoc !== false) {
+    if (refKey && params.postDoc === true) {
       const postRes = await fetch(
         `${base}/${encodeURI(`Document_АвансовыйПлатежИностранцаПоНДФЛ(guid'${refKey}')/Post()`)}`,
         { method: 'POST', headers }
@@ -1944,5 +2169,36 @@ export async function delete1cPatentReceipt(
     return { success: true, message: `1C belgesi iptal edildi ve silinmek üzere işaretlendi (DeletionMark=true, Ref: ${cleanKey}).` };
   } catch (err: any) {
     return { success: false, message: `1C silme hatası: ${err?.message || String(err)}` };
+  }
+}
+
+export async function post1cPatentReceipt(
+  db: DbLike,
+  refKey: string
+): Promise<{ success: boolean; posted: boolean; message: string }> {
+  const cfg = getPatentODataConfig(db);
+  if (!cfg.odataUrl || !cfg.username || !cfg.password) {
+    return { success: false, posted: false, message: '1C OData ayarları eksik.' };
+  }
+  const auth = 'Basic ' + Buffer.from(`${cfg.username}:${cfg.password}`).toString('base64');
+  const headers = { Authorization: auth, Accept: 'application/json', 'Content-Type': 'application/json' };
+  const base = cfg.odataUrl.replace(/\/+$/, '');
+  const cleanKey = String(refKey || '').replace(/[^a-fA-F0-9-]/g, '');
+  if (!cleanKey) return { success: false, posted: false, message: 'Geçersiz Ref_Key.' };
+  try {
+    const postRes = await fetch(
+      `${base}/${encodeURI(`Document_АвансовыйПлатежИностранцаПоНДФЛ(guid'${cleanKey}')/Post()`)}`,
+      { method: 'POST', headers }
+    );
+    const pt = await postRes.text().catch(() => '');
+    return {
+      success: postRes.ok,
+      posted: postRes.ok,
+      message: postRes.ok
+        ? '1C belgesi onaylandı (Проведён).'
+        : `1C onay hatası (HTTP ${postRes.status}): ${pt.slice(0, 180)}`,
+    };
+  } catch (err: any) {
+    return { success: false, posted: false, message: `1C onay hatası: ${err?.message || String(err)}` };
   }
 }

@@ -32,6 +32,10 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import WindowsTabBar from '@/components/common/WindowsTabBar';
 import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
+import PatentReceiptRegistryTab, {
+  PonderaReceiptBatchRow,
+  PonderaReceiptRegistryRow,
+} from './PatentReceiptRegistryTab';
 
 interface EmployeeMonthRow {
   month: number;
@@ -227,14 +231,14 @@ function fmtRub(val: number): string {
 export default function PatentNdflView({
   initialSubTab,
 }: {
-  initialSubTab?: 'overview' | 'reconciliation' | 'notifications' | 'vozvrat' | 'import_odata';
+  initialSubTab?: 'overview' | 'reconciliation' | 'notifications' | 'vozvrat' | 'import_odata' | 'receipt_registry';
 } = {}) {
   const { getAuthHeaders } = useAuth();
   const { lang } = useLanguage();
   const isRu = lang === 'ru';
   const L = (tr: string, ru: string) => (isRu ? ru : tr);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'reconciliation' | 'notifications' | 'vozvrat' | 'import_odata'>(
+  const [activeTab, setActiveTab] = useState<'overview' | 'reconciliation' | 'notifications' | 'vozvrat' | 'import_odata' | 'receipt_registry'>(
     initialSubTab || 'overview'
   );
   useEffect(() => {
@@ -247,6 +251,8 @@ export default function PatentNdflView({
   const [expandedRowId, setExpandedRowId] = useState<number | null>(null);
   const [discrepancies, setDiscrepancies] = useState<DiscrepancyRow[]>([]);
   const [patentRates, setPatentRates] = useState<Array<{ region: string; siteHint: string; monthlyRub: number }>>([]);
+  const [receiptBatches, setReceiptBatches] = useState<PonderaReceiptBatchRow[]>([]);
+  const [receiptRegistry, setReceiptRegistry] = useState<PonderaReceiptRegistryRow[]>([]);
   const [summary, setSummary] = useState({
     totalEmployees: 0,
     withNotifTotal: 0,
@@ -424,12 +430,14 @@ export default function PatentNdflView({
     receipt_file_url?: string;
     attached_in_1c?: boolean;
     attach_message?: string;
+    receipt_fingerprint?: string;
   }
   const [scannedReceipts, setScannedReceipts] = useState<ScannedReceiptItem[]>([]);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [scanBusy, setScanBusy] = useState(false);
   const [scanError, setScanError] = useState('');
   const [bulkPushBusy, setBulkPushBusy] = useState(false);
+  const [pushMode, setPushMode] = useState<'draft' | 'posted'>('draft');
 
   const handleBulkReceiptUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -452,6 +460,9 @@ export default function PatentNdflView({
         const data = await res.json();
         if (data?.success && Array.isArray(data.receipts)) {
           allItems.push(...data.receipts);
+          if (data.duplicateWarning) {
+            setScanError(data.duplicateWarning);
+          }
         } else {
           const msg = data?.message || `${f.name} okunamadı.`;
           setScanError(msg);
@@ -460,11 +471,12 @@ export default function PatentNdflView({
       }
       setScannedReceipts(allItems);
       if (allItems.length > 0) {
+        fetchData();
         setFeedback({
           type: 'success',
           text: L(
-            `${allItems.length} patent ödeme fişi AI OCR ile okundu. Kontrol edip 1C'ye gönderebilirsiniz.`,
-            `Распознано чеков по патентам (AI OCR): ${allItems.length}. Проверьте и отправьте в 1С.`
+            `${allItems.length} patent ödeme fişi AI OCR ile okundu ve Fiş Reestrine kaydedildi.`,
+            `Распознано чеков по патентам (AI OCR): ${allItems.length} (сохранено в реестр).`
           ),
         });
       }
@@ -496,7 +508,8 @@ export default function PatentNdflView({
             amount: Number(item.amount) || 0,
             opDate: item.op_date,
             comment: item.suggested_comment,
-            postDoc: true,
+            postDoc: pushMode === 'posted',
+            receiptFingerprint: item.receipt_fingerprint || undefined,
             receiptFileId: item.receipt_file_id || undefined,
             expectedInn: item.inn || undefined,
             originalAmount: item.original_amount || item.amount,
@@ -540,6 +553,7 @@ export default function PatentNdflView({
       }
     }
     setBulkPushBusy(false);
+    fetchData();
     setFeedback({
       type: errCount === 0 ? 'success' : 'info',
       text: L(
@@ -764,6 +778,8 @@ export default function PatentNdflView({
         setMonthlyTotals(data.monthlyTotals || []);
         setDiscrepancies(data.discrepancies || []);
         setPatentRates(data.patentRates2026 || []);
+        setReceiptBatches(data.receiptBatches || []);
+        setReceiptRegistry(data.receiptRegistry || []);
         if (data.summary) setSummary(data.summary);
         if (data.odataConfig) {
           setOdataUrl(data.odataConfig.odataUrl || '');
@@ -1157,6 +1173,12 @@ export default function PatentNdflView({
               id: 'import_odata',
               label: L('5. 1C OData & Mevzuat', '5. 1С OData и Регламент'),
               icon: <Globe className="w-3.5 h-3.5" />,
+            },
+            {
+              id: 'receipt_registry',
+              label: L('6. Fiş Reestri & 2027', '6. Реестр чеков и 2027'),
+              badge: receiptRegistry.length,
+              icon: <FileSpreadsheet className="w-3.5 h-3.5" />,
             },
           ]}
           rightSlot={
@@ -2576,6 +2598,17 @@ export default function PatentNdflView({
           )}
 
           {/* TAB 4: 1C ODATA + LEGAL GUIDE */}
+          {activeTab === 'receipt_registry' && (
+            <PatentReceiptRegistryTab
+              isRu={isRu}
+              batches={receiptBatches}
+              rows={receiptRegistry}
+              getAuthHeaders={getAuthHeaders}
+              onRefresh={fetchData}
+              onTriggerUpload={() => bulkReceiptInputRef.current?.click()}
+            />
+          )}
+
           {activeTab === 'import_odata' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="p-4 rounded-2xl border border-indigo-200 dark:border-indigo-700/70 space-y-3">
@@ -2980,21 +3013,30 @@ export default function PatentNdflView({
                               )}
                             </div>
                           </td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">
+                          <td className="py-1.5 px-2 max-w-[230px]">
                             {item.push_status === 'pushing' && <span className="text-indigo-500">⏳ ...</span>}
                             {item.push_status === 'posted' && (
-                              <span className="text-emerald-600 font-semibold">
+                              <span className="text-emerald-600 font-semibold whitespace-nowrap">
                                 ✓ Проведён ({item.doc_number})
                                 {item.attached_in_1c && <span className="ml-1 px-1 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[9px]">📎 1C eki</span>}
                               </span>
                             )}
                             {item.push_status === 'draft' && (
-                              <span className="text-sky-600 font-semibold" title={item.attach_message || item.push_message}>
+                              <span className="text-sky-600 font-semibold whitespace-nowrap" title={item.attach_message || item.push_message}>
                                 📝 Taslak ({item.doc_number})
                                 {item.attached_in_1c && <span className="ml-1 px-1 py-0.5 rounded bg-sky-100 text-sky-700 text-[9px]">📎 1C eki</span>}
                               </span>
                             )}
-                            {item.push_status === 'error' && <span className="text-rose-600" title={item.push_message}>✗ Hata</span>}
+                            {item.push_status === 'error' && (
+                              <div className="space-y-0.5">
+                                <span className="text-rose-600 font-bold">✗ {L('Hata', 'Ошибка')}</span>
+                                {item.push_message && (
+                                  <div className="text-[9.5px] leading-snug text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded px-1.5 py-1 whitespace-normal break-words">
+                                    {item.push_message}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -3030,6 +3072,30 @@ export default function PatentNdflView({
                     </span>
                   </button>
                 )}
+                <div className="inline-flex items-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setPushMode('draft')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                      pushMode === 'draft'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    📝 {L('Taslak (Черновик)', 'Черновик')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPushMode('posted')}
+                    className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                      pushMode === 'posted'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    ✓ {L('Onaylı (Проведён)', 'Провести')}
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => setScanModalOpen(false)}
@@ -3041,13 +3107,17 @@ export default function PatentNdflView({
                   type="button"
                   disabled={bulkPushBusy || scanBusy || scannedReceipts.filter((r) => r.selected).length === 0}
                   onClick={handleBulkPushTo1c}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                  className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
+                    pushMode === 'draft' ? 'bg-sky-600 hover:bg-sky-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span>
                     {bulkPushBusy
                       ? L("1C'ye Gönderiliyor...", 'Отправка в 1С...')
-                      : L("Seçilenleri 1C'ye Gönder (Taslak / Onaylı)", 'Отправить выбранные в 1С (Черновик / Провести)')}
+                      : pushMode === 'draft'
+                      ? L("Seçilenleri 1C'ye Taslak Gönder", 'Отправить как Черновики в 1С')
+                      : L("Seçilenleri 1C'ye Onaylı Gönder", 'Провести выбранные в 1С')}
                   </span>
                 </button>
               </div>
