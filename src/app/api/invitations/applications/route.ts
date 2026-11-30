@@ -62,7 +62,7 @@ export async function POST(request: Request) {
       const res = parseInvitationApplicationsExcel(buffer, file.name, actorName);
       // Immediately rematch all incoming MVD PDFs against newly imported ПРИГЛАШЕНИЯ rows!
       const rematchRes = rematchAllInvitationsInDb(getDb());
-      const payload = getInvitationApplicationsPayload();
+      const payload = getInvitationApplicationsPayload({ skipSync: true });
 
       return NextResponse.json({
         success: true,
@@ -144,7 +144,7 @@ export async function POST(request: Request) {
         actorName
       );
       rematchAllInvitationsInDb(getDb());
-      const payload = getInvitationApplicationsPayload();
+      const payload = getInvitationApplicationsPayload({ skipSync: true });
       return NextResponse.json({
         success: true,
         message: body.id ? 'Davetiye başvurusu güncellendi.' : 'Yeni davetiye başvurusu eklendi ve gelen davetiyelerle eşleştirildi.',
@@ -169,7 +169,7 @@ export async function POST(request: Request) {
     if (action === 'sync') {
       const syncRes = syncApplicationsWithPersonnelAndMvd(getDb());
       const rematchRes = rematchAllInvitationsInDb(getDb());
-      const payload = getInvitationApplicationsPayload();
+      const payload = getInvitationApplicationsPayload({ skipSync: true });
       return NextResponse.json({
         success: true,
         message: `Eşleştirme tamamlandı (${syncRes.enrichedSicilCount} sicil tamamlandı, ${rematchRes.matched}/${rematchRes.total} gelen MVD davetiyesi bağlandı).`,

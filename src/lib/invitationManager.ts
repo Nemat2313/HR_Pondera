@@ -1064,11 +1064,9 @@ export function syncZohoInvitationsFromImap(
     }
   }
 
-  if (savedItems.length > 0) {
-    try {
-      syncApplicationsWithPersonnelAndMvd(db);
-    } catch {}
-  }
+  try {
+    syncApplicationsWithPersonnelAndMvd(db);
+  } catch {}
 
   db.prepare(`
     INSERT INTO system_info (key, value) VALUES ('invitations_last_imap_sync', ?)
@@ -1132,6 +1130,9 @@ export function parseAndSaveUploadedInvitationPdf(
   );
 
   if (saved.skippedDuplicate) {
+    try {
+      syncApplicationsWithPersonnelAndMvd(db);
+    } catch {}
     return {
       success: true,
       skippedDuplicate: true,
@@ -1299,6 +1300,10 @@ export function manuallyLinkInvitationToEmployee(
     new Date().toISOString(),
     invitationNo
   );
+
+  try {
+    syncApplicationsWithPersonnelAndMvd(db);
+  } catch {}
 
   const updated = db
     .prepare('SELECT * FROM mvd_invitations WHERE invitation_no = ?')

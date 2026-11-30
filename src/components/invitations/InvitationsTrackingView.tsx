@@ -120,6 +120,7 @@ export default function InvitationsTrackingView({
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [rematching, setRematching] = useState(false);
   const [sendingReport, setSendingReport] = useState(false);
+  const [appsRefreshKey, setAppsRefreshKey] = useState(0);
 
   // Collapsible top explanation (hidden by default)
   const [showInfo, setShowInfo] = useState(false);
@@ -192,6 +193,7 @@ export default function InvitationsTrackingView({
       if (json?.success) {
         setBanner({ type: 'success', text: json.message });
         await fetchInvitations(false);
+        setAppsRefreshKey((k) => k + 1);
       } else {
         setBanner({
           type: 'error',
@@ -254,6 +256,7 @@ export default function InvitationsTrackingView({
             : `${okCount}/${files.length} adet davetiye PDF dosyası başarıyla okundu ve kaydedildi.`,
       });
       await fetchInvitations(false);
+      setAppsRefreshKey((k) => k + 1);
     } else {
       setBanner({ type: 'error', text: lastMsg || 'PDF davetiye okunamadı.' });
     }
@@ -279,6 +282,7 @@ export default function InvitationsTrackingView({
       if (json?.success) {
         setBanner({ type: 'success', text: json.message });
         await fetchInvitations(false);
+        setAppsRefreshKey((k) => k + 1);
       }
     } catch {
       setBanner({ type: 'error', text: 'Yeniden eşleştirme sırasında hata oluştu.' });
@@ -310,6 +314,7 @@ export default function InvitationsTrackingView({
           text: `Gelen davetiyeler özeti (${json.count} kayıt) E-posta ve Telegram ile gönderildi! (${json.message})`,
         });
         await fetchInvitations(false);
+        setAppsRefreshKey((k) => k + 1);
       } else {
         setBanner({
           type: 'error',
@@ -342,6 +347,7 @@ export default function InvitationsTrackingView({
         setLinkingRow(null);
         setManualSicilInput('');
         await fetchInvitations(false);
+        setAppsRefreshKey((k) => k + 1);
       } else {
         setBanner({ type: 'error', text: json?.message || 'Sicil bağlanamadı.' });
       }
@@ -742,7 +748,10 @@ export default function InvitationsTrackingView({
       </div>
 
       {activeSection === 'applications' ? (
-        <InvitationApplicationsTab onSyncedWithMvd={() => fetchInvitations(false)} />
+        <InvitationApplicationsTab
+          refreshKey={appsRefreshKey}
+          onSyncedWithMvd={() => fetchInvitations(false)}
+        />
       ) : (
         <>
 

@@ -122,9 +122,73 @@ function cleanStr(val: unknown): string {
   return String(val ?? '').replace(/\s+/g, ' ').trim();
 }
 
+const CYR_HOMOGLYPH_TO_LAT: Record<string, string> = {
+  А: 'A',
+  В: 'B',
+  С: 'C',
+  Е: 'E',
+  Н: 'H',
+  К: 'K',
+  М: 'M',
+  О: 'O',
+  Р: 'P',
+  Т: 'T',
+  Х: 'X',
+  У: 'Y',
+};
+
+function normalizePassportAlnum(val: unknown): string {
+  return cleanStr(val)
+    .toUpperCase()
+    .split('')
+    .map((ch) => CYR_HOMOGLYPH_TO_LAT[ch] || ch)
+    .join('')
+    .replace(/[^0-9A-Z]/g, '');
+}
+
+function normalizeNameTokens(val: unknown): string[] {
+  return cleanStr(val)
+    .toUpperCase()
+    .replace(/Ё/g, 'Е')
+    .replace(/[^0-9A-ZА-Я\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+}
+
+function normalizeNameKey(val: unknown): string {
+  const tokens = normalizeNameTokens(val);
+  if (tokens.length < 2) return '';
+  return Array.from(new Set(tokens)).sort().join(' ');
+}
+
+function namesStronglyMatch(nameA: unknown, nameB: unknown): boolean {
+  const tokA = normalizeNameTokens(nameA);
+  const tokB = normalizeNameTokens(nameB);
+  if (tokA.length < 2 || tokB.length < 2) return false;
+  const setA = new Set(tokA);
+  const setB = new Set(tokB);
+  const [smaller, larger] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+  if (smaller.size < 2) return false;
+  let hits = 0;
+  for (const t of Array.from(smaller)) {
+    if (larger.has(t)) hits++;
+  }
+  return hits === smaller.size;
+}
+
+function dateDiffDays(dateA: unknown, dateB: unknown): number | null {
+  const isoA = normalizeMessyDate(dateA).iso;
+  const isoB = normalizeMessyDate(dateB).iso;
+  if (!isoA || !isoB) return null;
+  const msA = Date.parse(`${isoA}T00:00:00Z`);
+  const msB = Date.parse(`${isoB}T00:00:00Z`);
+  if (Number.isNaN(msA) || Number.isNaN(msB)) return null;
+  return Math.abs(Math.round((msA - msB) / 86400000));
+}
+
 function cleanPassport(val: unknown): { full: string; last3: string } {
   const full = cleanStr(val).replace(/\s+/g, '').toUpperCase();
-  const alnum = full.replace(/[^0-9A-ZА-ЯЁ]/g, '');
+  const alnum = normalizePassportAlnum(full);
   const last3 = alnum.length >= 3 ? alnum.slice(-3) : alnum;
   return { full, last3 };
 }
@@ -448,36 +512,168 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
   let enrichedSicilCount = 0;
   let linkedMvdCount = 0;
 
-  // 1. Backfill missing sicil_no in invitation_applications by matching full passport_no in personnel
+  // 1. Backfill missing sicil_no (and empty passport/DOB on name-only rows) from personnel & 1C ZUP
   try {
     const missingSicilApps = db
-      .prepare("SELECT id, passport_no FROM invitation_applications WHERE (sicil_no IS NULL OR TRIM(sicil_no) = '') AND passport_no != ''")
-      .all() as { id: number; passport_no: string }[];
+      .prepare(
+        "SELECT id, sicil_no, passport_no, fio_kiril, fio_latin, birth_date, passport_issue_date FROM invitation_applications WHERE sicil_no IS NULL OR TRIM(sicil_no) = '' OR passport_no IS NULL OR TRIM(passport_no) = ''"
+      )
+      .all() as Array<{
+      id: number;
+      sicil_no: string;
+      passport_no: string;
+      fio_kiril: string;
+      fio_latin: string;
+      birth_date: string;
+      passport_issue_date: string;
+    }>;
 
     if (missingSicilApps.length > 0) {
       const pRows = db
-        .prepare("SELECT sicil_no, pasaport_no FROM personnel WHERE pasaport_no IS NOT NULL AND TRIM(pasaport_no) != ''")
-        .all() as { sicil_no: string; pasaport_no: string }[];
-      const sicilByPassport = new Map<string, string>();
+        .prepare(
+          'SELECT sicil_no, ad_soyad, tam_adi_kiril, pasaport_no, dogum_tarihi, all_data_json FROM personnel'
+        )
+        .all() as Array<{
+        sicil_no: string;
+        ad_soyad: string;
+        tam_adi_kiril: string;
+        pasaport_no: string;
+        dogum_tarihi: string;
+        all_data_json: string;
+      }>;
+
+      type EmpBackfill = {
+        sicil_no: string;
+        passport_no: string;
+        passport_last3: string;
+        birth_date: string;
+        passport_issue_date: string;
+      };
+
+      const empByPassport = new Map<string, EmpBackfill>();
+      const empByName = new Map<string, EmpBackfill | 'AMBIGUOUS'>();
+
+      const registerName = (key: string, emp: EmpBackfill) => {
+        if (!key) return;
+        const existing = empByName.get(key);
+        if (!existing) {
+          empByName.set(key, emp);
+        } else if (existing !== 'AMBIGUOUS' && existing.sicil_no !== emp.sicil_no) {
+          empByName.set(key, 'AMBIGUOUS');
+        }
+      };
+
       for (const p of pRows) {
-        const cleanP = cleanStr(p.pasaport_no).replace(/\s+/g, '').toUpperCase();
-        if (cleanP && p.sicil_no) {
-          sicilByPassport.set(cleanP, cleanStr(p.sicil_no));
-          const digits = cleanP.replace(/[^0-9]/g, '');
-          if (digits.length >= 6 && !sicilByPassport.has(digits)) {
-            sicilByPassport.set(digits, cleanStr(p.sicil_no));
+        const sicil = cleanStr(p.sicil_no);
+        if (!sicil) continue;
+
+        let rawPass = cleanStr(p.pasaport_no);
+        let passIssue = '';
+        if (p.all_data_json) {
+          try {
+            const j = JSON.parse(p.all_data_json);
+            const pSerie = cleanStr(j['Pasaport Seri No']);
+            if (pSerie && rawPass && !rawPass.toUpperCase().startsWith(pSerie.toUpperCase())) {
+              rawPass = `${pSerie}${rawPass}`;
+            }
+            passIssue = normalizeMessyDate(j['Pasaport Düzenleme Tarihi']).display;
+          } catch {}
+        }
+
+        const normP = normalizePassportAlnum(rawPass);
+        const last3 = normP.length >= 3 ? normP.slice(-3) : normP;
+        const emp: EmpBackfill = {
+          sicil_no: sicil,
+          passport_no: rawPass.replace(/\s+/g, '').toUpperCase(),
+          passport_last3: last3,
+          birth_date: normalizeMessyDate(p.dogum_tarihi).display,
+          passport_issue_date: passIssue,
+        };
+
+        if (normP) {
+          empByPassport.set(normP, emp);
+          const digits = normP.replace(/[^0-9]/g, '');
+          if (digits.length >= 6 && !empByPassport.has(digits)) {
+            empByPassport.set(digits, emp);
           }
         }
+
+        registerName(normalizeNameKey(p.tam_adi_kiril), emp);
+        registerName(normalizeNameKey(p.ad_soyad), emp);
       }
 
-      const updSicil = db.prepare('UPDATE invitation_applications SET sicil_no = ? WHERE id = ?');
+      // Also check 1C ZUP official list as secondary passport->sicil source
+      try {
+        const zRows = db
+          .prepare(
+            "SELECT norm_sicil, tabel_no, fio_kiril, doc_series, doc_no, birth_date, doc_issue_date FROM zup_official_personnel WHERE doc_no IS NOT NULL AND TRIM(doc_no) != ''"
+          )
+          .all() as Array<{
+          norm_sicil: string;
+          tabel_no: string;
+          fio_kiril: string;
+          doc_series: string;
+          doc_no: string;
+          birth_date: string;
+          doc_issue_date: string;
+        }>;
+        for (const z of zRows) {
+          const sicil = cleanStr(z.norm_sicil || z.tabel_no);
+          if (!sicil) continue;
+          const fullP = `${cleanStr(z.doc_series)}${cleanStr(z.doc_no)}`.replace(/\s+/g, '').toUpperCase();
+          const normP = normalizePassportAlnum(fullP);
+          if (!normP) continue;
+          const emp: EmpBackfill = {
+            sicil_no: sicil,
+            passport_no: fullP,
+            passport_last3: normP.length >= 3 ? normP.slice(-3) : normP,
+            birth_date: normalizeMessyDate(z.birth_date).display,
+            passport_issue_date: normalizeMessyDate(z.doc_issue_date).display,
+          };
+          if (!empByPassport.has(normP)) empByPassport.set(normP, emp);
+          const digits = normP.replace(/[^0-9]/g, '');
+          if (digits.length >= 6 && !empByPassport.has(digits)) empByPassport.set(digits, emp);
+        }
+      } catch {}
+
+      const updFull = db.prepare(
+        `UPDATE invitation_applications
+         SET sicil_no = CASE WHEN TRIM(COALESCE(sicil_no, '')) = '' THEN ? ELSE sicil_no END,
+             passport_no = CASE WHEN TRIM(COALESCE(passport_no, '')) = '' THEN ? ELSE passport_no END,
+             passport_last3 = CASE WHEN TRIM(COALESCE(passport_last3, '')) = '' THEN ? ELSE passport_last3 END,
+             birth_date = CASE WHEN TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
+             passport_issue_date = CASE WHEN TRIM(COALESCE(passport_issue_date, '')) = '' THEN ? ELSE passport_issue_date END
+         WHERE id = ?`
+      );
+
       for (const app of missingSicilApps) {
-        const cp = cleanStr(app.passport_no).replace(/\s+/g, '').toUpperCase();
+        const cp = normalizePassportAlnum(app.passport_no);
         const digits = cp.replace(/[^0-9]/g, '');
-        const foundSicil = sicilByPassport.get(cp) || (digits.length >= 6 ? sicilByPassport.get(digits) : undefined);
-        if (foundSicil) {
-          updSicil.run(foundSicil, app.id);
-          enrichedSicilCount++;
+        let found: EmpBackfill | undefined =
+          (cp ? empByPassport.get(cp) : undefined) ||
+          (digits.length >= 6 ? empByPassport.get(digits) : undefined);
+
+        if (!found && !cp) {
+          const byKiril = empByName.get(normalizeNameKey(app.fio_kiril));
+          const byLatin = empByName.get(normalizeNameKey(app.fio_latin));
+          if (byKiril && byKiril !== 'AMBIGUOUS') found = byKiril;
+          else if (byLatin && byLatin !== 'AMBIGUOUS') found = byLatin;
+        }
+
+        if (found) {
+          const needsSicil = !cleanStr(app.sicil_no) && Boolean(found.sicil_no);
+          const needsPass = !cleanStr(app.passport_no) && Boolean(found.passport_no);
+          if (needsSicil || needsPass) {
+            updFull.run(
+              found.sicil_no,
+              found.passport_no,
+              found.passport_last3,
+              found.birth_date,
+              found.passport_issue_date,
+              app.id
+            );
+            enrichedSicilCount++;
+          }
         }
       }
     }
@@ -491,26 +687,27 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mvd_invitations'")
       .get();
     if (mvdExists) {
-      const mvdRows = db
-        .prepare(
-          'SELECT id, invitation_no, passport_last3, birth_date, passport_issue_date, matched_sicil_no, pdf_filename, email_received_display FROM mvd_invitations'
-        )
-        .all() as Array<{
+      type MvdLite = {
         id: number;
         invitation_no: string;
+        petition_date: string;
         passport_last3: string;
         birth_date: string;
         passport_issue_date: string;
+        entry_from: string;
+        stay_until: string;
+        purpose_of_entry: string;
         matched_sicil_no: string;
+        matched_name: string;
+        matched_kiril_name: string;
+        matched_passport_full: string;
+        match_confidence: string;
         pdf_filename: string;
         email_received_display: string;
-      }>;
+        email_received_iso: string;
+      };
 
-      const appRows = db
-        .prepare(
-          'SELECT id, sicil_no, fio_kiril, fio_latin, passport_no, passport_last3, birth_date, passport_issue_date, destination_city, matched_invitation_no FROM invitation_applications ORDER BY id DESC'
-        )
-        .all() as Array<{
+      type AppLite = {
         id: number;
         sicil_no: string;
         fio_kiril: string;
@@ -519,44 +716,274 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
         passport_last3: string;
         birth_date: string;
         passport_issue_date: string;
+        app_date: string;
+        entry_from: string;
+        visa_end: string;
         destination_city: string;
         matched_invitation_no: string;
-      }>;
+        matched_pdf_filename: string;
+        matched_received_date: string;
+        // Precomputed normalized fields
+        normSicil: string;
+        normFullPass: string;
+        normLast3: string;
+        normDob: string;
+        normIssue: string;
+        normKirilKey: string;
+        normLatinKey: string;
+      };
 
-      const updAppLink = db.prepare(
-        'UPDATE invitation_applications SET matched_invitation_no = ?, matched_pdf_filename = ?, matched_received_date = ? WHERE id = ?'
-      );
+      const mvdRows = db
+        .prepare(
+          `SELECT id, invitation_no, petition_date, passport_last3, birth_date, passport_issue_date,
+                  entry_from, stay_until, purpose_of_entry, matched_sicil_no, matched_name,
+                  matched_kiril_name, matched_passport_full, match_confidence,
+                  pdf_filename, email_received_display, email_received_iso
+           FROM mvd_invitations
+           ORDER BY id DESC`
+        )
+        .all() as MvdLite[];
+
+      const rawApps = db
+        .prepare(
+          `SELECT id, sicil_no, fio_kiril, fio_latin, passport_no, passport_last3,
+                  birth_date, passport_issue_date, app_date, entry_from, visa_end,
+                  destination_city, matched_invitation_no, matched_pdf_filename, matched_received_date
+           FROM invitation_applications
+           ORDER BY id DESC`
+        )
+        .all() as Array<Omit<AppLite, 'normSicil' | 'normFullPass' | 'normLast3' | 'normDob' | 'normIssue' | 'normKirilKey' | 'normLatinKey'>>;
+
+      const appRows: AppLite[] = rawApps.map((a) => {
+        const normFullPass = normalizePassportAlnum(a.passport_no);
+        const normP3Col = normalizePassportAlnum(a.passport_last3);
+        const normLast3 =
+          normFullPass.length >= 3
+            ? normFullPass.slice(-3)
+            : normP3Col.length >= 3
+              ? normP3Col.slice(-3)
+              : normP3Col;
+        return {
+          ...a,
+          normSicil: cleanStr(a.sicil_no),
+          normFullPass,
+          normLast3,
+          normDob: normalizeMessyDate(a.birth_date).display,
+          normIssue: normalizeMessyDate(a.passport_issue_date).display,
+          normKirilKey: normalizeNameKey(a.fio_kiril),
+          normLatinKey: normalizeNameKey(a.fio_latin),
+        };
+      });
+
+      // Build fast lookup indexes over applications
+      const bySicil = new Map<string, AppLite[]>();
+      const byLast3 = new Map<string, AppLite[]>();
+      const byFullPass = new Map<string, AppLite[]>();
+      const byDob = new Map<string, AppLite[]>();
+      const byNameKey = new Map<string, AppLite[]>();
+
+      const pushIdx = (map: Map<string, AppLite[]>, key: string, item: AppLite) => {
+        if (!key) return;
+        const arr = map.get(key);
+        if (arr) arr.push(item);
+        else map.set(key, [item]);
+      };
+
+      for (const app of appRows) {
+        pushIdx(bySicil, app.normSicil, app);
+        pushIdx(byLast3, app.normLast3, app);
+        pushIdx(byFullPass, app.normFullPass, app);
+        pushIdx(byDob, app.normDob, app);
+        pushIdx(byNameKey, app.normKirilKey, app);
+        pushIdx(byNameKey, app.normLatinKey, app);
+      }
+
+      type CandidatePair = {
+        mvd: MvdLite;
+        app: AppLite;
+        identityScore: number;
+        periodBonus: number;
+        totalScore: number;
+        entryDiff: number | null;
+      };
+
+      const candidatePairs: CandidatePair[] = [];
 
       for (const mvd of mvdRows) {
-        const mP3 = cleanStr(mvd.passport_last3).toUpperCase();
+        const mTail = normalizePassportAlnum(mvd.passport_last3);
+        const mTail3 = mTail.length >= 3 ? mTail.slice(-3) : mTail;
+        const mFullPass = normalizePassportAlnum(mvd.matched_passport_full);
         const mDob = normalizeMessyDate(mvd.birth_date).display;
         const mIssue = normalizeMessyDate(mvd.passport_issue_date).display;
         const mSicil = cleanStr(mvd.matched_sicil_no);
+        const mKirilKey = normalizeNameKey(mvd.matched_kiril_name);
+        const mLatinKey = normalizeNameKey(mvd.matched_name);
+        const isFamilyInv = String(mvd.purpose_of_entry || '')
+          .toUpperCase()
+          .includes('ЧЛЕН СЕМЬИ');
 
-        let bestApp: (typeof appRows)[number] | null = null;
-        let bestScore = 0;
+        const candMap = new Map<number, AppLite>();
+        const addAll = (list?: AppLite[]) => {
+          if (!list) return;
+          for (const a of list) candMap.set(a.id, a);
+        };
+        if (mSicil) addAll(bySicil.get(mSicil));
+        if (mTail3) addAll(byLast3.get(mTail3));
+        if (mFullPass) addAll(byFullPass.get(mFullPass));
+        if (mDob) addAll(byDob.get(mDob));
+        if (mKirilKey) addAll(byNameKey.get(mKirilKey));
+        if (mLatinKey) addAll(byNameKey.get(mLatinKey));
 
-        for (const app of appRows) {
-          let score = 0;
-          if (mSicil && app.sicil_no && mSicil === app.sicil_no) score += 60;
-          if (mP3 && app.passport_last3 && mP3 === app.passport_last3.toUpperCase()) score += 40;
-          if (mDob && app.birth_date && mDob === app.birth_date) score += 40;
-          if (mIssue && app.passport_issue_date && mIssue === app.passport_issue_date) score += 35;
-
-          if (score >= 80 && score > bestScore) {
-            bestScore = score;
-            bestApp = app;
-          }
-        }
-
-        if (bestApp) {
-          updAppLink.run(
-            mvd.invitation_no,
-            mvd.pdf_filename || '',
-            mvd.email_received_display || '',
-            bestApp.id
+        for (const app of Array.from(candMap.values())) {
+          const fullPassMatch = Boolean(
+            mFullPass && mFullPass.length >= 6 && app.normFullPass && mFullPass === app.normFullPass
           );
+          const tailMatch = Boolean(
+            mTail &&
+              ((app.normFullPass && mTail.length >= 3 && app.normFullPass.endsWith(mTail)) ||
+                (mTail3 && app.normLast3 && mTail3 === app.normLast3))
+          );
+          const dobMatch = Boolean(mDob && app.normDob && mDob === app.normDob);
+          const dobContradicts = Boolean(mDob && app.normDob && mDob !== app.normDob);
+          const issueMatch = Boolean(mIssue && app.normIssue && mIssue === app.normIssue);
+          const sicilMatch = Boolean(mSicil && app.normSicil && mSicil === app.normSicil);
+          const nameMatch =
+            namesStronglyMatch(mvd.matched_kiril_name, app.fio_kiril) ||
+            namesStronglyMatch(mvd.matched_name, app.fio_latin);
+
+          // Prevent a family-member invitation linked to an employee's sicil from marking the employee's own work application as arrived
+          if (isFamilyInv && dobContradicts && !fullPassMatch && !tailMatch) {
+            continue;
+          }
+
+          let identityScore = 0;
+          if (fullPassMatch) {
+            identityScore += 90;
+          } else if (tailMatch) {
+            identityScore += 45;
+          }
+          if (dobMatch) identityScore += 45;
+          if (issueMatch) identityScore += 40;
+
+          if (sicilMatch) {
+            if (mvd.match_confidence === 'MANUAL' && !isFamilyInv) {
+              identityScore += 95;
+            } else if (!dobContradicts) {
+              identityScore += 85;
+            } else {
+              identityScore += 50;
+            }
+          }
+
+          if (nameMatch) {
+            if (!app.normFullPass && !app.normDob && !isFamilyInv) {
+              identityScore += 85;
+            } else {
+              identityScore += 30;
+            }
+          }
+
+          if (identityScore < 80) continue;
+
+          // Date-period tie-breaker so workers with multiple applications pair with the matching visa period
+          let periodBonus = 0;
+          const entryDiff = dateDiffDays(mvd.entry_from, app.entry_from);
+          if (entryDiff !== null) {
+            if (entryDiff === 0) periodBonus += 45;
+            else if (entryDiff <= 15) periodBonus += 32;
+            else if (entryDiff <= 45) periodBonus += 18;
+            else if (entryDiff <= 90) periodBonus += 6;
+          }
+          const endDiff = dateDiffDays(mvd.stay_until, app.visa_end);
+          if (endDiff !== null) {
+            if (endDiff === 0) periodBonus += 35;
+            else if (endDiff <= 15) periodBonus += 22;
+            else if (endDiff <= 45) periodBonus += 10;
+          }
+          const petDiff = dateDiffDays(mvd.petition_date, app.app_date);
+          if (petDiff !== null) {
+            if (petDiff === 0) periodBonus += 20;
+            else if (petDiff <= 10) periodBonus += 12;
+          }
+
+          candidatePairs.push({
+            mvd,
+            app,
+            identityScore,
+            periodBonus,
+            totalScore: identityScore + periodBonus,
+            entryDiff,
+          });
+        }
+      }
+
+      // Greedy 1-to-1 assignment prioritizing strongest period + identity matches first
+      candidatePairs.sort((a, b) => {
+        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+        if (b.periodBonus !== a.periodBonus) return b.periodBonus - a.periodBonus;
+        if (b.identityScore !== a.identityScore) return b.identityScore - a.identityScore;
+        if (b.mvd.id !== a.mvd.id) return b.mvd.id - a.mvd.id;
+        return b.app.id - a.app.id;
+      });
+
+      const assignedByAppId = new Map<number, MvdLite>();
+      const usedMvdIds = new Set<number>();
+
+      for (const pair of candidatePairs) {
+        if (usedMvdIds.has(pair.mvd.id)) continue;
+        if (assignedByAppId.has(pair.app.id)) continue;
+        usedMvdIds.add(pair.mvd.id);
+        assignedByAppId.set(pair.app.id, pair.mvd);
+      }
+
+      // Second pass: if duplicate application rows exist for the SAME worker & SAME trip period (within 7 days),
+      // mark the duplicate row as arrived with the same invitation too so it doesn't stay stuck on "Bekleniyor"
+      for (const pair of candidatePairs) {
+        if (assignedByAppId.has(pair.app.id)) continue;
+        if (pair.identityScore >= 85 && pair.entryDiff !== null && pair.entryDiff <= 7) {
+          assignedByAppId.set(pair.app.id, pair.mvd);
+        }
+      }
+
+      const validMvdInvNos = new Set<string>(mvdRows.map((m) => cleanStr(m.invitation_no)));
+      const updates: Array<{ id: number; invNo: string; pdf: string; rec: string }> = [];
+
+      for (const app of appRows) {
+        const matchedMvd = assignedByAppId.get(app.id);
+        if (matchedMvd) {
+          const nextInvNo = cleanStr(matchedMvd.invitation_no);
+          const nextPdf = matchedMvd.pdf_filename || '';
+          const nextRec =
+            matchedMvd.email_received_display || matchedMvd.email_received_iso || '';
+          if (
+            app.matched_invitation_no !== nextInvNo ||
+            app.matched_pdf_filename !== nextPdf ||
+            app.matched_received_date !== nextRec
+          ) {
+            updates.push({ id: app.id, invNo: nextInvNo, pdf: nextPdf, rec: nextRec });
+          }
           linkedMvdCount++;
+        } else if (app.matched_invitation_no && !validMvdInvNos.has(cleanStr(app.matched_invitation_no))) {
+          // Clear stale link only if the invitation no longer exists in mvd_invitations
+          updates.push({ id: app.id, invNo: '', pdf: '', rec: '' });
+        }
+      }
+
+      if (updates.length > 0) {
+        const updAppLink = db.prepare(
+          'UPDATE invitation_applications SET matched_invitation_no = ?, matched_pdf_filename = ?, matched_received_date = ? WHERE id = ?'
+        );
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const u of updates) {
+            updAppLink.run(u.invNo, u.pdf, u.rec, u.id);
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {}
+          throw err;
         }
       }
     }
@@ -591,7 +1018,8 @@ export function findApplicationMatchForMvdPdf(
     const db = dbInstance || getDb();
     ensureInvitationApplicationsTable(db);
 
-    const last3 = cleanStr(fields.passport_last3).replace(/[^0-9A-Za-zА-Яа-я]/g, '').toUpperCase();
+    const normTail = normalizePassportAlnum(fields.passport_last3);
+    const last3 = normTail.length >= 3 ? normTail.slice(-3) : normTail;
     const dob = normalizeMessyDate(fields.birth_date).display;
     const issue = normalizeMessyDate(fields.passport_issue_date).display;
     if (!last3) return null;
@@ -605,14 +1033,21 @@ export function findApplicationMatchForMvdPdf(
     let bestReasons: string[] = [];
 
     for (const c of candidates) {
-      let score = 40;
-      const reasons = [`Başvuru Listesi Pasaport (*${last3})`];
-      if (dob && c.birth_date === dob) {
+      const cFullPass = normalizePassportAlnum(c.passport_no);
+      if (normTail.length > 3 && cFullPass && !cFullPass.endsWith(normTail)) {
+        continue;
+      }
+
+      let score = normTail.length > 3 ? 45 : 40;
+      const reasons = [`Başvuru Listesi Pasaport (*${normTail})`];
+      const cDob = normalizeMessyDate(c.birth_date).display;
+      const cIssue = normalizeMessyDate(c.passport_issue_date).display;
+      if (dob && cDob === dob) {
         score += 45;
         reasons.push(`Doğum Tarihi (${dob})`);
       }
-      if (issue && c.passport_issue_date === issue) {
-        score += 35;
+      if (issue && cIssue === issue) {
+        score += 45;
         reasons.push(`Pasaport Veriliş (${issue})`);
       }
       if (score >= 80 && score > bestScore) {
@@ -778,9 +1213,16 @@ export function deleteInvitationApplication(id: number): void {
   db.prepare('DELETE FROM invitation_applications WHERE id = ?').run(id);
 }
 
-export function getInvitationApplicationsPayload() {
+export function getInvitationApplicationsPayload(options?: { skipSync?: boolean }) {
   const db = getDb();
   ensureInvitationApplicationsTable(db);
+
+  // Keep application statuses automatically synchronized with incoming MVD invitations
+  if (!options?.skipSync) {
+    try {
+      syncApplicationsWithPersonnelAndMvd(db);
+    } catch {}
+  }
 
   const rawRows = db
     .prepare("SELECT * FROM invitation_applications ORDER BY COALESCE(NULLIF(app_date_iso, ''), NULLIF(entry_from_iso, ''), updated_at) DESC, id DESC")

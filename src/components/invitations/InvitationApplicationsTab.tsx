@@ -50,10 +50,12 @@ interface AppsApiResponse {
 }
 
 interface InvitationApplicationsTabProps {
+  refreshKey?: number;
   onSyncedWithMvd?: () => void;
 }
 
 export default function InvitationApplicationsTab({
+  refreshKey = 0,
   onSyncedWithMvd,
 }: InvitationApplicationsTabProps) {
   const { lang } = useLanguage();
@@ -118,7 +120,7 @@ export default function InvitationApplicationsTab({
 
   useEffect(() => {
     fetchApplications();
-  }, [fetchApplications]);
+  }, [fetchApplications, refreshKey]);
 
   const handleUploadExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -456,7 +458,15 @@ export default function InvitationApplicationsTab({
       {/* 5 KPI Cards */}
       {s && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div className="p-3 rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setStatusFilter('ALL')}
+            className={`text-left p-3 rounded-2xl bg-white dark:bg-[#0F172A] border transition-all cursor-pointer ${
+              statusFilter === 'ALL'
+                ? 'border-slate-400 dark:border-slate-500 ring-2 ring-slate-200/80 dark:ring-slate-700/60'
+                : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+            }`}
+          >
             <p className="text-[10px] font-bold uppercase text-slate-500">Toplam Başvuru</p>
             <p className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
               {s.total.toLocaleString('tr-TR')}
@@ -464,8 +474,16 @@ export default function InvitationApplicationsTab({
             <p className="text-[10px] font-semibold text-slate-400">
               VKS: {s.vksCount} • Kota/RNR: {s.quotaCount}
             </p>
-          </div>
-          <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-300/80 dark:border-emerald-800">
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter(statusFilter === 'ARRIVED' ? 'ALL' : 'ARRIVED')}
+            className={`text-left p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/35 border transition-all cursor-pointer ${
+              statusFilter === 'ARRIVED'
+                ? 'border-emerald-500 ring-2 ring-emerald-300/80 dark:ring-emerald-700/60'
+                : 'border-emerald-300/80 dark:border-emerald-800 hover:border-emerald-400'
+            }`}
+          >
             <p className="text-[10px] font-bold uppercase text-emerald-800 dark:text-emerald-300">
               Davetiyesi Gelen (PDF)
             </p>
@@ -475,8 +493,16 @@ export default function InvitationApplicationsTab({
             <p className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-400">
               MVD PDF ile otomatik bağlandı
             </p>
-          </div>
-          <div className="p-3 rounded-2xl bg-white dark:bg-[#0F172A] border border-amber-200 dark:border-amber-900/50">
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter(statusFilter === 'WAITING' ? 'ALL' : 'WAITING')}
+            className={`text-left p-3 rounded-2xl bg-white dark:bg-[#0F172A] border transition-all cursor-pointer ${
+              statusFilter === 'WAITING'
+                ? 'border-amber-500 ring-2 ring-amber-200/80 dark:ring-amber-700/60'
+                : 'border-amber-200 dark:border-amber-900/50 hover:border-amber-400'
+            }`}
+          >
             <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400">
               MVD&apos;den Beklenen
             </p>
@@ -484,8 +510,16 @@ export default function InvitationApplicationsTab({
               {s.waitingCount.toLocaleString('tr-TR')}
             </p>
             <p className="text-[10px] font-semibold text-slate-400">Henüz PDF ulaşmadı</p>
-          </div>
-          <div className="p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-300/80 dark:border-rose-800">
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter(statusFilter === 'OVERDUE' ? 'ALL' : 'OVERDUE')}
+            className={`text-left p-3 rounded-2xl bg-rose-50/60 dark:bg-rose-950/30 border transition-all cursor-pointer ${
+              statusFilter === 'OVERDUE'
+                ? 'border-rose-500 ring-2 ring-rose-200/80 dark:ring-rose-700/60'
+                : 'border-rose-300/80 dark:border-rose-800 hover:border-rose-400'
+            }`}
+          >
             <p className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-300">
               Geciken (&gt;30 Gün)
             </p>
@@ -493,7 +527,7 @@ export default function InvitationApplicationsTab({
               {s.overdueCount.toLocaleString('tr-TR')}
             </p>
             <p className="text-[10px] font-semibold text-rose-600/80">Kritik takip listesi</p>
-          </div>
+          </button>
           <div className="p-3 rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800">
             <p className="text-[10px] font-bold uppercase text-slate-500">Sicil Eşleşen</p>
             <p className="text-xl font-black text-indigo-600 dark:text-indigo-300 mt-0.5">
@@ -694,6 +728,11 @@ export default function InvitationApplicationsTab({
                               </a>
                             )}
                           </div>
+                          {row.matched_received_date && (
+                            <p className="text-[9.5px] text-emerald-700/80 dark:text-emerald-400/80">
+                              Geliş: {row.matched_received_date}
+                            </p>
+                          )}
                         </div>
                       ) : row.status_key === 'OVERDUE' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 text-[10px] font-extrabold">
