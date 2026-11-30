@@ -754,7 +754,16 @@ export default function PatentReceiptRegistryTab({
                             </span>
                           )}
                           {clean1c && row.inn_status === 'mismatch' && (
-                            <span className="text-rose-600 font-bold">≠ 1С: {clean1c}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="text-rose-600 font-bold">≠ 1С: {clean1c}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveRegistryInn(row.id, clean1c)}
+                                className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-sans text-[11px] font-bold cursor-pointer"
+                              >
+                                ↳ {L("1C'den Eşle", 'Из 1С')}
+                              </button>
+                            </span>
                           )}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -791,15 +800,20 @@ export default function PatentReceiptRegistryTab({
                       <td className="py-2.5 px-2.5 align-top text-right font-mono font-bold whitespace-nowrap">
                         {fmtRub(row.original_amount)}
                       </td>
-                      <td className="py-2.5 px-2.5 align-top text-right font-mono text-xs whitespace-nowrap">
+                      <td className="py-2 px-2.5 align-middle text-right font-mono text-xs whitespace-nowrap">
                         {Number(row.amount_current_year || 0) > 0 && (
                           <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
                             {row.source_year}: {fmtRub(row.amount_current_year)}
                           </div>
                         )}
                         {Number(row.amount_next_year || 0) > 0 && (
-                          <div className="text-violet-700 dark:text-violet-400 font-semibold">
-                            {row.source_year + 1}: {fmtRub(row.amount_next_year)}
+                          <div className="flex items-center justify-end gap-1 mt-0.5">
+                            <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold font-sans">
+                              {row.source_year + 1}
+                            </span>
+                            <span className="text-orange-600 dark:text-orange-400 font-bold">
+                              → {fmtRub(row.amount_next_year)}
+                            </span>
                           </div>
                         )}
                       </td>

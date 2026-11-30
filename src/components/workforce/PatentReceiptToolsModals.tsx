@@ -46,6 +46,7 @@ export function PonderaReceiptLightboxModal({
   onOpenInnVerify?: () => void;
 }) {
   const L = (tr: string, ru: string) => (isRu ? ru : tr);
+  const [fitMode, setFitMode] = useState<'width' | 'page'>('width');
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [editInn, setEditInn] = useState('');
@@ -53,6 +54,7 @@ export function PonderaReceiptLightboxModal({
 
   useEffect(() => {
     if (!open || !target) return;
+    setFitMode('width');
     setZoom(1);
     setRotation(0);
     setEditInn(String(target.receiptInn || '').replace(/\D/g, ''));
@@ -66,20 +68,22 @@ export function PonderaReceiptLightboxModal({
   const fileUrl = target.receiptFileUrl || '';
   const isImage = /\.(jpg|jpeg|png|webp)(\?|$)/i.test(fileUrl);
 
-  const handleSave = async () => {
+  const handleSave = async (overrideInn?: string) => {
     if (!onSaveReceiptInn) return;
+    const val = (overrideInn !== undefined ? overrideInn : cleanEdit).replace(/\D/g, '').slice(0, 12);
+    setEditInn(val);
     setSavingInn(true);
     try {
-      await onSaveReceiptInn(cleanEdit);
+      await onSaveReceiptInn(val);
     } finally {
       setSavingInn(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-      <div className="w-[96vw] max-w-[1440px] h-[90vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950/70">
+    <div className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+      <div className="w-[97vw] max-w-[1540px] h-[92vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-300 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950/70">
           <div className="flex items-center gap-2 min-w-0">
             <FileSearch className="w-5 h-5 text-indigo-600 shrink-0" />
             <div className="min-w-0">
@@ -106,32 +110,6 @@ export function PonderaReceiptLightboxModal({
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            {isImage && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                  className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <ZoomOut className="w-4 h-4" />
-                </button>
-                <span className="text-xs font-mono w-12 text-center font-semibold">{Math.round(zoom * 100)}%</span>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-                  className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <ZoomIn className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRotation((r) => (r + 90) % 360)}
-                  className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <RotateCw className="w-4 h-4" />
-                </button>
-              </>
-            )}
             {fileUrl && (
               <a
                 href={fileUrl}
@@ -154,36 +132,108 @@ export function PonderaReceiptLightboxModal({
         </div>
 
         <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-          <div className="flex-1 bg-slate-100 dark:bg-slate-950 overflow-auto flex items-center justify-center p-4">
-            {!fileUrl ? (
-              <div className="text-sm text-slate-500">
-                {L('Fiş dosyası bulunamadı.', 'Файл чека не найден.')}
+          <div className="flex-1 relative bg-slate-100 dark:bg-slate-950 overflow-hidden flex flex-col">
+            <div className="flex-1 overflow-auto p-3 sm:p-4">
+              {!fileUrl ? (
+                <div className="h-full flex items-center justify-center text-sm text-slate-500">
+                  {L('Fiş dosyası bulunamadı.', 'Файл чека не найден.')}
+                </div>
+              ) : isImage ? (
+                <div className={fitMode === 'page' ? 'h-full flex items-center justify-center' : 'flex justify-center pb-16'}>
+                  <img
+                    src={fileUrl}
+                    alt={target.title}
+                    style={
+                      fitMode === 'width'
+                        ? {
+                            width: `${Math.round(zoom * 100)}%`,
+                            maxWidth: 'none',
+                            height: 'auto',
+                            transform: rotation ? `rotate(${rotation}deg)` : undefined,
+                            transition: 'width 120ms ease',
+                          }
+                        : {
+                            maxWidth: '100%',
+                            maxHeight: '100%',
+                            transform: `scale(${zoom}) rotate(${rotation}deg)`,
+                            transformOrigin: 'center center',
+                            transition: 'transform 120ms ease',
+                          }
+                    }
+                    className="rounded-lg shadow-lg bg-white"
+                  />
+                </div>
+              ) : (
+                <iframe
+                  src={`${fileUrl}#view=FitH`}
+                  className="w-full h-full min-h-[75vh] rounded-lg border border-slate-300 bg-white"
+                  title="Receipt PDF"
+                />
+              )}
+            </div>
+
+            {isImage && fileUrl && (
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2.5 py-1.5 rounded-2xl bg-slate-900/90 text-white shadow-xl border border-slate-700 backdrop-blur-xs">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.2).toFixed(2))))}
+                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <span className="text-xs font-mono w-12 text-center font-bold">{Math.round(zoom * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
+                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <span className="w-px h-4 bg-slate-600 mx-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFitMode('width');
+                    setZoom(1);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    fitMode === 'width' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {L('Genişliğe Sığdır', 'По ширине')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFitMode('page');
+                    setZoom(1);
+                  }}
+                  className={`px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    fitMode === 'page' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {L('Tüm Sayfa', 'Вся стр.')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRotation((r) => (r + 90) % 360)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
               </div>
-            ) : isImage ? (
-              <img
-                src={fileUrl}
-                alt={target.title}
-                style={{
-                  transform: `scale(${zoom}) rotate(${rotation}deg)`,
-                  transformOrigin: 'center center',
-                  transition: 'transform 150ms ease',
-                }}
-                className="max-w-full max-h-full object-contain rounded-lg shadow-lg bg-white"
-              />
-            ) : (
-              <iframe src={fileUrl} className="w-full h-full rounded-lg border border-slate-300 bg-white" title="Receipt PDF" />
             )}
           </div>
 
-          <div className="w-full lg:w-[380px] border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-700 p-4 overflow-y-auto space-y-4 bg-white dark:bg-slate-900">
+          <div className="w-full lg:w-[370px] border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-700 p-4 overflow-y-auto space-y-3.5 bg-white dark:bg-slate-900">
             <div>
               <h5 className="text-sm font-bold text-slate-900 dark:text-white">
                 {L('ИНН Karşılaştırma ve Düzeltme', 'Сверка и исправление ИНН')}
               </h5>
               <p className="text-xs text-slate-500 mt-0.5">
                 {L(
-                  'Soldaki orijinal fişteki ИНН\'yi okuyup OCR veya 1C hatasını anında kontrol edin.',
-                  'Сверьте ИНН с оригиналом чека слева, чтобы определить ошибку в OCR, чеке или 1С.'
+                  "Soldaki orijinal fişteki ИНН'yi okuyup OCR (0/8 vb.) veya 1C hatasını anında düzeltin.",
+                  'Сверьте ИНН с оригиналом чека слева и сразу исправьте опечатку OCR (0/8 и др.).'
                 )}
               </p>
             </div>
@@ -203,7 +253,7 @@ export function PonderaReceiptLightboxModal({
                   <button
                     type="button"
                     disabled={savingInn || cleanEdit === String(target.receiptInn || '').replace(/\D/g, '')}
-                    onClick={handleSave}
+                    onClick={() => handleSave()}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer disabled:opacity-40"
                   >
                     {savingInn ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -215,16 +265,27 @@ export function PonderaReceiptLightboxModal({
                 <div className={`text-xs font-semibold ${cleanEdit === clean1c ? 'text-emerald-600' : 'text-rose-600'}`}>
                   {cleanEdit === clean1c
                     ? L('✓ 1C ИНН ile eşleşiyor!', '✓ Совпадает с ИНН в 1С!')
-                    : L('⛔ 1C ИНН ile farklı — aşağıdan ФНС doğrulaması yapın.', '⛔ Отличается от ИНН в 1С — проверьте через ФНС ниже.')}
+                    : L("⛔ 1C ИНН ile farklı — 1C ile eşleyin veya ФНС'den doğrulayın.", '⛔ Отличается от 1С — примените из 1С или проверьте в ФНС.')}
                 </div>
               )}
             </div>
 
-            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+            <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
               <div className="text-xs font-semibold text-slate-500">{L('1C:ЗУП Kayıtlı ИНН', 'ИНН в 1С:ЗУП')}</div>
-              <div className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-                {clean1c || <span className="text-slate-400 font-normal">{L("1C'de ИНН yok", 'Нет ИНН в 1С')}</span>}
+              <div className="font-mono text-base font-bold text-slate-900 dark:text-white">
+                {clean1c || <span className="text-slate-400 text-sm font-normal">{L("1C'de ИНН yok", 'Нет ИНН в 1С')}</span>}
               </div>
+              {clean1c.length === 12 && cleanEdit !== clean1c && onSaveReceiptInn && (
+                <button
+                  type="button"
+                  disabled={savingInn}
+                  onClick={() => handleSave(clean1c)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{L("1C ИНН'yi Fişe Uygula & Eşle", 'Применить ИНН из 1С к чеку')}</span>
+                </button>
+              )}
             </div>
 
             <div

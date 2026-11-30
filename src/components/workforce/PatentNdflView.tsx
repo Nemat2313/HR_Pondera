@@ -27,6 +27,7 @@ import {
   ChevronDown,
   ChevronRight,
   Calendar,
+  Paperclip,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
@@ -2879,8 +2880,8 @@ export default function PatentNdflView({
                       </span>
                     )}
                     {scannedReceipts.some((r) => r.period_status === 'next_year_only') && (
-                      <span className="px-3 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-semibold">
-                        ⛔ {L(`Sadece ${taxYear + 1} (Engellendi)`, `Только ${taxYear + 1} г. (заблок.)`)}:{' '}
+                      <span className="px-3 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-semibold">
+                        📅 {L(`Sadece ${taxYear + 1} (Devir)`, `Только ${taxYear + 1} г. (перенос)`)}:{' '}
                         {scannedReceipts.filter((r) => r.period_status === 'next_year_only').length}
                       </span>
                     )}
@@ -2890,6 +2891,38 @@ export default function PatentNdflView({
                         {scannedReceipts.filter((r) => r.inn_status === 'mismatch' || r.requisites_ok === false).length}
                       </span>
                     )}
+                    {(() => {
+                      const ocrFixable = scannedReceipts.filter((r) => {
+                        if (r.inn_status !== 'mismatch') return false;
+                        const a = String(r.inn || '').replace(/\D/g, '');
+                        const b = String(r.employee_inn_1c || '').replace(/\D/g, '');
+                        if (a.length !== 12 || b.length !== 12) return false;
+                        let diffs = 0;
+                        for (let i = 0; i < 12; i++) if (a[i] !== b[i]) diffs++;
+                        return diffs > 0 && diffs <= 2;
+                      });
+                      if (ocrFixable.length === 0) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            for (const it of ocrFixable) {
+                              if (it.employee_inn_1c) handleUpdateScannedReceiptInn(it.id, it.employee_inn_1c);
+                            }
+                            setFeedback({
+                              type: 'success',
+                              text: L(
+                                `${ocrFixable.length} fişin OCR ИНН farkı (1-2 rakam) 1C ИНН ile eşlendi.`,
+                                `Исправлено ${ocrFixable.length} опечаток OCR ИНН (1-2 цифры) по данным 1С.`
+                              ),
+                            });
+                          }}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer shadow-xs"
+                        >
+                          ⚡ {L(`OCR ИНН Farklarını 1C ile Eşle (${ocrFixable.length})`, `Исправить опечатки ИНН из 1С (${ocrFixable.length})`)}
+                        </button>
+                      );
+                    })()}
                     {scannedReceipts.some((r) => Boolean(r.receipt_file_url)) && (
                       <span className="px-3 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold">
                         ☁️ {L('Sunucuya Kaydedilen Fiş', 'Чеков на сервере')}:{' '}
@@ -2901,7 +2934,7 @@ export default function PatentNdflView({
                   <table className="w-full text-left text-[13px]">
                     <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 sticky top-0 z-[5] border-b border-slate-200 dark:border-slate-700 text-xs font-bold">
                       <tr>
-                        <th className="py-2.5 px-2.5">
+                        <th className="py-2 px-2">
                           <input
                             type="checkbox"
                             className="w-4 h-4 cursor-pointer"
@@ -2916,13 +2949,13 @@ export default function PatentNdflView({
                             }
                           />
                         </th>
-                        <th className="py-2.5 px-2.5">{L('Fiş / Sayfa', 'Чек / Стр.')}</th>
-                        <th className="py-2.5 px-2.5">{L('Ad Soyad (ФИО) & ИНН Kontrolü', 'ФИО и сверка ИНН')}</th>
-                        <th className="py-2.5 px-2.5">{L('Ödeme Tarihi', 'Дата операции')}</th>
-                        <th className="py-2.5 px-2.5 text-right">{L(`Tutar ${taxYear} (₽)`, `Сумма ${taxYear} (₽)`)}</th>
-                        <th className="py-2.5 px-2.5">{L('Комментарий (Aylar)', 'Комментарий (месяцы)')}</th>
-                        <th className="py-2.5 px-2.5">{L('ИНН / ФНС / Dönem', 'ИНН / ФНС / Период')}</th>
-                        <th className="py-2.5 px-2.5">{L('1C Durumu', 'Статус 1С')}</th>
+                        <th className="py-2 px-2">{L('Fiş', 'Чек')}</th>
+                        <th className="py-2 px-2">{L('Ad Soyad (ФИО) & ИНН Kontrolü', 'ФИО и сверка ИНН')}</th>
+                        <th className="py-2 px-2">{L('Tarih', 'Дата')}</th>
+                        <th className="py-2 px-2 text-right">{L(`Tutar (Fiş / ${taxYear} / ${taxYear + 1})`, `Сумма (Чек / ${taxYear} / ${taxYear + 1})`)}</th>
+                        <th className="py-2 px-2">{L('Комментарий (Aylar)', 'Комментарий')}</th>
+                        <th className="py-2 px-2">{L('ИНН / ФНС / Dönem', 'ИНН / ФНС / Период')}</th>
+                        <th className="py-2 px-2">{L('1C Durumu', 'Статус 1С')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
@@ -2930,60 +2963,60 @@ export default function PatentNdflView({
                         const cleanRecInn = String(item.inn || '').replace(/\D/g, '');
                         const clean1cInn = String(item.employee_inn_1c || '').replace(/\D/g, '');
                         const cleanFnsInn = String(item.verified_fns_inn || '').replace(/\D/g, '');
+                        const origAmt = Number(item.original_amount ?? item.amount ?? 0);
                         return (
                         <tr
                           key={item.id}
                           className={
-                            item.period_status === 'next_year_only' || item.inn_status === 'mismatch' || item.requisites_ok === false
+                            item.inn_status === 'mismatch' || item.requisites_ok === false || item.push_status === 'error'
                               ? 'bg-rose-50/70 dark:bg-rose-950/25'
+                              : item.period_status === 'next_year_only'
+                              ? 'bg-blue-50/45 dark:bg-blue-950/20'
                               : item.period_status === 'split_transition'
-                              ? 'bg-violet-50/60 dark:bg-violet-950/20'
+                              ? 'bg-violet-50/45 dark:bg-violet-950/20'
                               : item.is_duplicate
                               ? 'bg-amber-50/60 dark:bg-amber-950/20'
                               : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
                           }
                         >
-                          <td className="py-2.5 px-2.5 align-top">
+                          <td className="py-1.5 px-2 align-middle">
                             <input
                               type="checkbox"
-                              className="w-4 h-4 mt-1 cursor-pointer"
+                              className="w-4 h-4 cursor-pointer"
                               checked={item.selected}
                               onChange={(e) =>
                                 setScannedReceipts((prev) => prev.map((x) => (x.id === item.id ? { ...x, selected: e.target.checked } : x)))
                               }
                             />
                           </td>
-                          <td className="py-2.5 px-2.5 align-top whitespace-nowrap">
+                          <td className="py-1.5 px-2 align-middle whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setLightboxReceiptId(item.id)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 text-xs font-bold cursor-pointer"
-                              title={L("Sunucudaki parçalanmış fişi aç ve ИНН'yi kontrol et", 'Открыть оригинал чека с сервера для сверки ИНН')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/10 dark:bg-indigo-500/20 border border-indigo-400/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-xs font-bold cursor-pointer transition"
+                              title={L('Sunucudaki fişi aç (📎)', 'Открыть чек с сервера (📎)')}
                             >
-                              <span>📄 #{item.page}</span>
+                              <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                              <span>#{item.page}</span>
+                              {item.receipt_file_url && <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />}
                             </button>
-                            {item.receipt_file_url && (
-                              <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1">
-                                ✓ {L('Sunucuda', 'На сервере')}
-                              </div>
-                            )}
                           </td>
-                          <td className="py-2.5 px-2.5 align-top">
+                          <td className="py-1.5 px-2 align-middle">
                             <input
                               value={item.full_name}
                               onChange={(e) =>
                                 setScannedReceipts((prev) => prev.map((x) => (x.id === item.id ? { ...x, full_name: e.target.value } : x)))
                               }
-                              className="w-72 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] font-semibold"
+                              className="w-64 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px] font-semibold"
                             />
-                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono">
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-mono">
                               <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
-                                <span>{L('Fiş ИНН', 'Чек ИНН')}:</span>
+                                <span>{L('Fiş', 'Чек')}:</span>
                                 <input
                                   value={item.inn}
                                   onChange={(e) => handleUpdateScannedReceiptInn(item.id, e.target.value)}
                                   placeholder="—"
-                                  className={`w-32 px-1.5 py-0.5 rounded border font-mono text-xs font-semibold bg-white dark:bg-slate-900 ${
+                                  className={`w-[118px] px-1.5 py-0.5 rounded border font-mono text-xs font-semibold bg-white dark:bg-slate-900 ${
                                     item.inn_status === 'mismatch'
                                       ? 'border-rose-400 text-rose-700 dark:text-rose-300'
                                       : 'border-slate-300 dark:border-slate-700'
@@ -2991,66 +3024,78 @@ export default function PatentNdflView({
                                 />
                               </span>
                               {clean1cInn && item.inn_status === 'mismatch' && (
-                                <span className="text-rose-600 dark:text-rose-400 font-bold">≠ 1С: {clean1cInn}</span>
+                                <span className="inline-flex items-center gap-1">
+                                  <span className="text-rose-600 dark:text-rose-400 font-bold">≠ 1С: {clean1cInn}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateScannedReceiptInn(item.id, clean1cInn)}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-sans text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                    title={L("1C'deki ИНН'yi bu fişe kopyala ve eşle", 'Подставить ИНН из 1С в чек')}
+                                  >
+                                    ↳ {L("1C'den Eşle", 'Из 1С')}
+                                  </button>
+                                </span>
+                              )}
+                              {cleanFnsInn && (
+                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded px-1.5 py-0.5 font-bold">
+                                  ✓ ФНС: {cleanFnsInn}
+                                  {clean1cInn && cleanFnsInn === clean1cInn && cleanRecInn !== cleanFnsInn && (
+                                    <span className="font-sans text-[10.5px] text-amber-700 dark:text-amber-300">({L('ФНС=1C', 'ФНС=1С')})</span>
+                                  )}
+                                  {cleanRecInn && cleanFnsInn === cleanRecInn && clean1cInn && clean1cInn !== cleanFnsInn && (
+                                    <span className="font-sans text-[10.5px] text-rose-700 dark:text-rose-300">({L('1C hatalı', 'ошибка 1С')})</span>
+                                  )}
+                                </span>
                               )}
                             </div>
-                            {cleanFnsInn && (
-                              <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-md px-2 py-0.5">
-                                <span className="font-bold">✓ ФНС ИНН: {cleanFnsInn}</span>
-                                {clean1cInn && cleanFnsInn === clean1cInn && cleanRecInn !== cleanFnsInn && (
-                                  <span className="font-sans text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                                    ({L('ФНС = 1C · Fişi kontrol et', 'ФНС = 1С · проверьте чек')})
-                                  </span>
-                                )}
-                                {cleanRecInn && cleanFnsInn === cleanRecInn && clean1cInn && clean1cInn !== cleanFnsInn && (
-                                  <span className="font-sans text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                                    ({L("ФНС = Fiş · 1C'yi düzelt", 'ФНС = Чек · исправьте 1С')})
-                                  </span>
-                                )}
-                              </div>
-                            )}
                           </td>
-                          <td className="py-2.5 px-2.5 align-top">
+                          <td className="py-1.5 px-2 align-middle whitespace-nowrap">
                             <input
                               type="date"
                               value={item.op_date}
                               onChange={(e) =>
                                 setScannedReceipts((prev) => prev.map((x) => (x.id === item.id ? { ...x, op_date: e.target.value } : x)))
                               }
-                              className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[13px]"
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[13px]"
                             />
                           </td>
-                          <td className="py-2.5 px-2.5 align-top text-right">
-                            <input
-                              type="number"
-                              value={item.amount}
-                              onChange={(e) =>
-                                setScannedReceipts((prev) => prev.map((x) => (x.id === item.id ? { ...x, amount: Number(e.target.value) || 0 } : x)))
-                              }
-                              className="w-28 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[13px] font-semibold text-right"
-                            />
-                            {item.period_status === 'split_transition' && (
-                              <div className="text-xs text-violet-700 dark:text-violet-300 font-semibold mt-1 whitespace-nowrap">
-                                {L('Toplam', 'Чек')}: {fmtRub(item.original_amount || 0)} · {taxYear + 1}: {fmtRub(item.amount_next_year || 0)}
-                              </div>
-                            )}
-                            {item.period_status === 'next_year_only' && (
-                              <div className="text-xs text-rose-700 dark:text-rose-300 font-semibold mt-1 whitespace-nowrap">
-                                → {taxYear + 1}: {fmtRub(item.amount_next_year || 0)}
+                          <td className="py-1.5 px-2 align-middle text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-500">{taxYear}:</span>
+                              <input
+                                type="number"
+                                value={item.amount}
+                                onChange={(e) =>
+                                  setScannedReceipts((prev) => prev.map((x) => (x.id === item.id ? { ...x, amount: Number(e.target.value) || 0 } : x)))
+                                }
+                                className="w-24 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[13px] font-bold text-right"
+                              />
+                            </div>
+                            {(item.period_status === 'split_transition' || item.period_status === 'next_year_only') && (
+                              <div className="mt-1 flex items-center justify-end gap-1.5 text-xs font-mono">
+                                <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                                  {L('Fiş', 'Чек')}: {fmtRub(origAmt)}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10.5px] font-bold font-sans">
+                                  {taxYear + 1}
+                                </span>
+                                <span className="text-orange-600 dark:text-orange-400 font-bold">
+                                  → {fmtRub(item.amount_next_year || 0)}
+                                </span>
                               </div>
                             )}
                           </td>
-                          <td className="py-2.5 px-2.5 align-top">
+                          <td className="py-1.5 px-2 align-middle">
                             <input
                               value={item.suggested_comment}
                               onChange={(e) =>
                                 setScannedReceipts((prev) => prev.map((x) => (x.id === item.id ? { ...x, suggested_comment: e.target.value } : x)))
                               }
-                              className="w-56 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px]"
+                              className="w-52 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[13px]"
                             />
                           </td>
-                          <td className="py-2.5 px-2.5 align-top">
-                            <div className="flex flex-wrap gap-1.5 max-w-[260px]">
+                          <td className="py-1.5 px-2 align-middle whitespace-nowrap">
+                            <div className="flex flex-nowrap items-center gap-1">
                               <span className={`px-2 py-0.5 rounded-md text-xs font-semibold ${item.matched_in_1c ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
                                 {item.matched_in_1c ? '✓ 1С' : L('? Yeni', '? Новый')}
                               </span>
@@ -3064,7 +3109,7 @@ export default function PatentNdflView({
                                   className="px-2 py-0.5 rounded-md text-xs bg-rose-600 text-white font-bold"
                                   title={`Чек ИНН: ${item.inn} ≠ 1С ИНН: ${item.employee_inn_1c}`}
                                 >
-                                  ⛔ ИНН ≠ 1С
+                                  ⛔ ИНН≠1С
                                 </span>
                               )}
                               {item.requisites_ok === false ? (
@@ -3079,21 +3124,21 @@ export default function PatentNdflView({
                                   className="px-2 py-0.5 rounded-md text-xs bg-sky-100 text-sky-700 font-medium"
                                   title={`КБК: ${item.kbk || '-'} | ИНН пол.: ${item.recipient_inn || '-'} | ОКТМО: ${item.oktmo || '-'}`}
                                 >
-                                  ✓ КБК/ФНС
+                                  ✓ КБК
                                 </span>
                               ) : null}
                               {item.period_status === 'next_year_only' && (
                                 <span
-                                  className="px-2 py-0.5 rounded-md text-xs bg-rose-600 text-white font-bold"
-                                  title={L(`${taxYear} Aralık'a kadar ödenmiş! ${taxYear + 1} İFNS bildirimi sonrası girilmelidir.`, `По ${taxYear} г. уже оплачено по декабрь! Вносить только в ${taxYear + 1} г. после уведомления ИФНС.`)}
+                                  className="px-2 py-0.5 rounded-md text-xs bg-blue-600 text-white font-bold"
+                                  title={L(`${taxYear} Aralık'a kadar ödenmiş! ${taxYear + 1} İFNS bildirimi sonrası girilmelidir.`, `По ${taxYear} г. уже оплачено по декабрь! Вносить в ${taxYear + 1} г. после уведомления ИФНС.`)}
                                 >
-                                  ⛔ {L(`Sadece ${taxYear + 1}`, `Только ${taxYear + 1} г.`)}
+                                  📅 {taxYear + 1}
                                 </span>
                               )}
                               {item.period_status === 'split_transition' && (
                                 <span
-                                  className="px-2 py-0.5 rounded-md text-xs bg-violet-600 text-white font-bold"
-                                  title={`${taxYear}: ${fmtRub(item.amount_current_year || 0)} | ${taxYear + 1}: ${fmtRub(item.amount_next_year || 0)} (${item.next_year_comment || ''})`}
+                                  className="px-2 py-0.5 rounded-md text-xs bg-blue-600 text-white font-bold"
+                                  title={`${L('Fiş Toplam', 'Всего по чеку')}: ${fmtRub(origAmt)} | ${taxYear}: ${fmtRub(item.amount_current_year || 0)} | ${taxYear + 1}: ${fmtRub(item.amount_next_year || 0)}`}
                                 >
                                   ✂️ {taxYear}/{taxYear + 1}
                                 </span>
@@ -3113,12 +3158,12 @@ export default function PatentNdflView({
                                       : 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-50'
                                   }`}
                                 >
-                                  🔍 {L('ФНС ИНН Doğrula', 'Проверить ИНН (ФНС)')}
+                                  🔍 {L('ФНС ИНН', 'ФНС ИНН')}
                                 </button>
                               )}
                             </div>
                           </td>
-                          <td className="py-2.5 px-2.5 align-top min-w-[240px] max-w-[320px]">
+                          <td className="py-1.5 px-2 align-middle min-w-[180px] max-w-[290px]">
                             {item.push_status === 'pushing' && <span className="text-indigo-500 font-semibold">⏳ {L('Gönderiliyor...', 'Отправка...')}</span>}
                             {item.push_status === 'posted' && (
                               <span className="text-emerald-600 font-bold whitespace-nowrap">
