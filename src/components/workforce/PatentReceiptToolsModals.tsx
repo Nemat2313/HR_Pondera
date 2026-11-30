@@ -173,11 +173,11 @@ export function PonderaReceiptLightboxModal({
             </div>
 
             {isImage && fileUrl && (
-              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2.5 py-1.5 rounded-2xl bg-slate-900/90 text-white shadow-xl border border-slate-700 backdrop-blur-xs">
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2.5 py-1.5 rounded-2xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-white shadow-xl border border-slate-300 dark:border-slate-700 backdrop-blur-xs">
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.2).toFixed(2))))}
-                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/15 cursor-pointer"
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
@@ -185,11 +185,11 @@ export function PonderaReceiptLightboxModal({
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
-                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/15 cursor-pointer"
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
-                <span className="w-px h-4 bg-slate-600 mx-1" />
+                <span className="w-px h-4 bg-slate-300 dark:bg-slate-600 mx-1" />
                 <button
                   type="button"
                   onClick={() => {
@@ -197,7 +197,7 @@ export function PonderaReceiptLightboxModal({
                     setZoom(1);
                   }}
                   className={`px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                    fitMode === 'width' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:bg-white/10'
+                    fitMode === 'width' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
                   }`}
                 >
                   {L('Genişliğe Sığdır', 'По ширине')}
@@ -209,7 +209,7 @@ export function PonderaReceiptLightboxModal({
                     setZoom(1);
                   }}
                   className={`px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                    fitMode === 'page' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:bg-white/10'
+                    fitMode === 'page' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
                   }`}
                 >
                   {L('Tüm Sayfa', 'Вся стр.')}
@@ -217,7 +217,7 @@ export function PonderaReceiptLightboxModal({
                 <button
                   type="button"
                   onClick={() => setRotation((r) => (r + 90) % 360)}
-                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/15 cursor-pointer"
                 >
                   <RotateCw className="w-4 h-4" />
                 </button>

@@ -453,6 +453,15 @@ export default function PatentNdflView({
   const [scanError, setScanError] = useState('');
   const [bulkPushBusy, setBulkPushBusy] = useState(false);
   const [pushMode, setPushMode] = useState<'draft' | 'posted'>('draft');
+  const [pendingBatchMeta, setPendingBatchMeta] = useState<{
+    batchId: string;
+    fileName: string;
+    fileSha256: string;
+    fileSizeBytes: number;
+    taxYear: number;
+  } | null>(null);
+  const [savedToRegistry, setSavedToRegistry] = useState(false);
+  const [savingRegistryBusy, setSavingRegistryBusy] = useState(false);
   const [lightboxReceiptId, setLightboxReceiptId] = useState<string | null>(null);
   const [innVerifyReceiptId, setInnVerifyReceiptId] = useState<string | null>(null);
 
@@ -462,8 +471,11 @@ export default function PatentNdflView({
     setScanError('');
     setScanModalOpen(true);
     setScannedReceipts([]);
+    setPendingBatchMeta(null);
+    setSavedToRegistry(false);
     try {
       const allItems: ScannedReceiptItem[] = [];
+      let lastMeta: any = null;
       for (const f of Array.from(files)) {
         const fd = new FormData();
         fd.append('mode', 'scan_receipts');
@@ -477,6 +489,7 @@ export default function PatentNdflView({
         const data = await res.json();
         if (data?.success && Array.isArray(data.receipts)) {
           allItems.push(...data.receipts);
+          if (data.batchMeta) lastMeta = data.batchMeta;
           if (data.duplicateWarning) {
             setScanError(data.duplicateWarning);
           }
@@ -487,13 +500,13 @@ export default function PatentNdflView({
         }
       }
       setScannedReceipts(allItems);
+      setPendingBatchMeta(lastMeta);
       if (allItems.length > 0) {
-        fetchData();
         setFeedback({
           type: 'success',
           text: L(
-            `${allItems.length} patent ödeme fişi AI OCR ile okundu ve Fiş Reestrine kaydedildi.`,
-            `Распознано чеков по патентам (AI OCR): ${allItems.length} (сохранено в реестр).`
+            `${allItems.length} patent ödeme fişi okundu. Reestr'e eklemek için «Reestre Kaydet» veya 1C'ye Gönder butonunu kullanın.`,
+            `Распознано чеков: ${allItems.length}. Нажмите «Сохранить в реестр» или отправьте в 1С.`
           ),
         });
       }
@@ -505,10 +518,52 @@ export default function PatentNdflView({
     }
   };
 
+  const handleSaveScannedToRegistry = async (silent = false): Promise<boolean> => {
+    if (scannedReceipts.length === 0) return false;
+    setSavingRegistryBusy(true);
+    try {
+      const res = await fetch('/api/patent-ndfl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          action: 'save_scanned_batch',
+          taxYear,
+          batchMeta: pendingBatchMeta,
+          receipts: scannedReceipts,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        setSavedToRegistry(true);
+        fetchData();
+        if (!silent) {
+          setFeedback({
+            type: 'success',
+            text: L(
+              `✓ ${scannedReceipts.length} fiş «6. Fiş Reestri & 2027» arşivine kaydedildi!`,
+              `✓ Сохранено чеков в реестр: ${scannedReceipts.length}!`
+            ),
+          });
+        }
+        return true;
+      }
+      if (!silent) setFeedback({ type: 'error', text: data?.message || L('Kaydetme hatası.', 'Ошибка сохранения.') });
+      return false;
+    } catch {
+      if (!silent) setFeedback({ type: 'error', text: L('Kaydetme bağlantı hatası.', 'Ошибка соединения при сохранении.') });
+      return false;
+    } finally {
+      setSavingRegistryBusy(false);
+    }
+  };
+
   const handleBulkPushTo1c = async () => {
     const targets = scannedReceipts.filter((r) => r.selected && r.push_status !== 'posted' && r.push_status !== 'draft');
     if (targets.length === 0) return;
     setBulkPushBusy(true);
+    if (!savedToRegistry) {
+      await handleSaveScannedToRegistry(true);
+    }
     let okCount = 0;
     let draftCount = 0;
     let errCount = 0;
@@ -617,51 +672,79 @@ export default function PatentNdflView({
     );
   };
 
-  const handleSaveAndExportNextYearQueue = async () => {
+  const handleExportAllScannedExcel = () => {
+    if (scannedReceipts.length === 0) return;
+    const nextYr = taxYear + 1;
+    const allRows = scannedReceipts.map((r, i) => ({
+      '№': i + 1,
+      [L('Sayfa', 'Стр.')]: r.page,
+      'ФИО': r.full_name,
+      [L('Fiş ИНН', 'ИНН (чек)')]: r.inn || '',
+      [L('1C ИНН', 'ИНН (1С)')]: r.employee_inn_1c || '',
+      [L('ФНС ИНН', 'ИНН (ФНС)')]: r.verified_fns_inn || '',
+      [L('ИНН Durumu', 'Статус ИНН')]:
+        r.inn_status === 'match'
+          ? L('Eşleşti', 'Совпадает')
+          : r.inn_status === 'mismatch'
+          ? L('Uyuşmazlık', 'Несовпадение')
+          : L('Eksik', 'Нет данных'),
+      [L('Ödeme Tarihi', 'Дата оплаты')]: r.op_date,
+      [L('Fiş Toplam (₽)', 'Сумма чека всего (₽)')]: Number(r.original_amount ?? r.amount ?? 0),
+      [L(`${taxYear} Payı (₽)`, `Сумма ${taxYear} (₽)`)]: Number(r.amount ?? r.amount_current_year ?? 0),
+      [L(`${nextYr} Payı (₽)`, `Перенос на ${nextYr} (₽)`)]: Number(r.amount_next_year || 0),
+      [L('Dönem', 'Период')]:
+        r.period_status === 'next_year_only'
+          ? L(`Sadece ${nextYr}`, `Только ${nextYr}`)
+          : r.period_status === 'split_transition'
+          ? `${taxYear}/${nextYr}`
+          : String(taxYear),
+      [L(`Комментарий ${taxYear}`, `Комментарий ${taxYear}`)]: r.suggested_comment || '',
+      [L(`Комментарий ${nextYr}`, `Комментарий ${nextYr}`)]: r.next_year_comment || '',
+      'КБК': r.kbk || '',
+      'ОКТМО': r.oktmo || '',
+      [L('1C Durumu', 'Статус 1С')]:
+        r.push_status === 'posted'
+          ? L('Onaylı (Проведён)', 'Проведён')
+          : r.push_status === 'draft'
+          ? L('Taslak (Черновик)', 'Черновик')
+          : r.push_status === 'error'
+          ? L('Hata', 'Ошибка')
+          : L('Gönderilmedi', 'Не отправлен'),
+      [L('1C Belge №', '№ документа 1С')]: r.doc_number || '',
+      [L('Not / Hata', 'Примечание / Ошибка')]: r.push_message || '',
+    }));
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(allRows), isRu ? `Все_чеки_${taxYear}` : `Tum_Fisler_${taxYear}`);
+
     const deferredItems = scannedReceipts.filter(
       (r) => (r.period_status === 'next_year_only' || r.period_status === 'split_transition') && Number(r.amount_next_year || 0) > 0
     );
-    if (deferredItems.length === 0) return;
-    try {
-      await fetch('/api/patent-ndfl', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ action: 'save_next_year_queue', taxYear, items: deferredItems }),
-      });
-    } catch {}
-    const nextYr = taxYear + 1;
-    const rows = deferredItems.map((r, i) => ({
-      '№': i + 1,
-      'ФИО': r.full_name,
-      'ИНН (чек)': r.inn || '',
-      'ИНН (1С)': r.employee_inn_1c || '',
-      'Дата оплаты': r.op_date,
-      'Сумма чека всего (₽)': r.original_amount || r.amount_next_year || 0,
-      [`Учтено в ${taxYear} (₽)`]: r.amount_current_year || 0,
-      [`Перенесено на ${nextYr} (₽)`]: r.amount_next_year || 0,
-      'Статус периода': r.period_status === 'next_year_only' ? `Полностью ${nextYr}` : `Переходный ${taxYear}/${nextYr}`,
-      [`Комментарий для ${nextYr}`]: r.next_year_comment || '',
-      'КБК': r.kbk || '',
-      'ИНН получателя': r.recipient_inn || '',
-      'ОКТМО': r.oktmo || '',
-    }));
-    const header = Object.keys(rows[0] || {});
-    const csvLines = [
-      '\uFEFF' + header.join(';'),
-      ...rows.map((row) => header.map((h) => `"${String((row as any)[h] ?? '').replace(/"/g, '""')}"`).join(';')),
-    ];
-    const blob = new Blob([csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Patent_Reestr_${nextYr}_Ozhidanie_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (deferredItems.length > 0) {
+      const rows2027 = deferredItems.map((r, i) => ({
+        '№': i + 1,
+        'ФИО': r.full_name,
+        'ИНН (чек)': r.inn || '',
+        'ИНН (1С)': r.employee_inn_1c || '',
+        'ИНН (ФНС)': r.verified_fns_inn || '',
+        'Дата оплаты': r.op_date,
+        'Сумма чека всего (₽)': r.original_amount || r.amount_next_year || 0,
+        [`Учтено в ${taxYear} (₽)`]: r.amount_current_year || 0,
+        [`Перенесено на ${nextYr} (₽)`]: r.amount_next_year || 0,
+        'Статус периода': r.period_status === 'next_year_only' ? `Полностью ${nextYr}` : `Переходный ${taxYear}/${nextYr}`,
+        [`Комментарий для ${nextYr}`]: r.next_year_comment || '',
+        'КБК': r.kbk || '',
+        'ОКТМО': r.oktmo || '',
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows2027), isRu ? `Перенос_${nextYr}` : `Havuz_${nextYr}`);
+    }
+
+    XLSX.writeFile(wb, `Pondera_Patent_Fisleri_Tum_Liste_${taxYear}_${new Date().toISOString().slice(0, 10)}.xlsx`);
     setFeedback({
       type: 'success',
       text: L(
-        `${deferredItems.length} fiş ${nextYr} bekleme havuzuna kaydedildi ve Excel/CSV olarak indirildi.`,
-        `Сохранено в реестр ожидания ${nextYr} г. (${deferredItems.length} чек.) и выгружено в CSV/Excel.`
+        `Tüm liste (${scannedReceipts.length} fiş${deferredItems.length > 0 ? ` · ${deferredItems.length} adet ${nextYr} sekmesi dahil` : ''}) Excel olarak indirildi.`,
+        `Скачан весь список (${scannedReceipts.length} чеков${deferredItems.length > 0 ? ` · включая лист ${nextYr} г.: ${deferredItems.length}` : ''}).`
       ),
     });
   };
@@ -3223,21 +3306,43 @@ export default function PatentNdflView({
                 </strong>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
-                {scannedReceipts.some((r) => Number(r.amount_next_year || 0) > 0) && (
-                  <button
-                    type="button"
-                    onClick={handleSaveAndExportNextYearQueue}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-violet-600 hover:bg-violet-700 text-white cursor-pointer"
-                    title={L(`Tamamen ${taxYear + 1} veya bölünen fişlerin ${taxYear + 1} payını kaydet ve Excel/CSV indir`, `Сохранить и скачать реестр чеков на ${taxYear + 1} год`)}
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>
-                      {L(
-                        `${taxYear + 1} Havuzu (${scannedReceipts.filter((r) => Number(r.amount_next_year || 0) > 0).length})`,
-                        `Реестр ${taxYear + 1} г. (${scannedReceipts.filter((r) => Number(r.amount_next_year || 0) > 0).length})`
-                      )}
-                    </span>
-                  </button>
+                {scannedReceipts.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleExportAllScannedExcel}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-violet-600 hover:bg-violet-700 text-white cursor-pointer"
+                      title={L("Okunan tüm fişleri (2026 + 2027 ayrı sekmede) Excel'e indir", 'Скачать все распознанные чеки (2026 + 2027 на отдельном листе) в Excel')}
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>
+                        {L(
+                          `Tüm Listeyi Excel İndir (${scannedReceipts.length})`,
+                          `Скачать весь список Excel (${scannedReceipts.length})`
+                        )}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={savingRegistryBusy || scanBusy}
+                      onClick={() => handleSaveScannedToRegistry(false)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50 border ${
+                        savedToRegistry
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
+                          : 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white'
+                      }`}
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>
+                        {savingRegistryBusy
+                          ? L('Kaydediliyor...', 'Сохранение...')
+                          : savedToRegistry
+                          ? L('✓ Reestre Kaydedildi (Güncelle)', '✓ Сохранено в реестр (Обновить)')
+                          : L('Reestre Kaydet (Save)', 'Сохранить в реестр')}
+                      </span>
+                    </button>
+                  </>
                 )}
                 <div className="inline-flex items-center rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-xs sm:text-sm">
                   <button

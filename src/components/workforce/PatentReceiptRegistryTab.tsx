@@ -328,6 +328,23 @@ export default function PatentReceiptRegistryTab({
     onRefresh();
   };
 
+  const handleDeleteBatch = async (batch: PonderaReceiptBatchRow) => {
+    if (batch.sent_to_1c_count > 0) return;
+    const res = await fetch('/api/patent-ndfl', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ action: 'delete_registry_batch', batchId: batch.id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.success) {
+      if (batchFilter === batch.id) setBatchFilter('ALL');
+      setNotice({ type: 'success', text: L(`Paket silindi: ${batch.file_name}`, `Пакет удалён: ${batch.file_name}`) });
+      onRefresh();
+    } else if (data?.message) {
+      setNotice({ type: 'error', text: data.message });
+    }
+  };
+
   const handleExportExcel = () => {
     if (filteredRows.length === 0) return;
     const s1 = filteredRows.map((r, i) => ({
@@ -375,23 +392,23 @@ export default function PatentReceiptRegistryTab({
 
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <div className="rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-emerald-950 border border-indigo-500/30 p-4 text-white flex flex-wrap items-center justify-between gap-3">
+      {/* Header (Light & Dark adaptive) */}
+      <div className="rounded-2xl bg-gradient-to-r from-indigo-50 via-white to-emerald-50/80 dark:from-indigo-950 dark:via-slate-900 dark:to-emerald-950 border border-indigo-200/80 dark:border-indigo-500/30 p-4 text-slate-900 dark:text-white flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <Receipt className="w-5 h-5 text-emerald-300" />
-            <h2 className="text-sm sm:text-base font-extrabold">
+            <Receipt className="w-5 h-5 text-emerald-700 dark:text-emerald-300" />
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
               {L(
                 'Patent Ödeme Fişleri Reestri & Maliyet Takibi (1C OData Entegre)',
                 'Реестр чеков оплаты патентов и затрат компании (интеграция с 1С)'
               )}
             </h2>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-400/30">
               <ShieldCheck className="w-3 h-3 inline mr-1" />
-              SHA-256 Mükerrer ZIP Koruması
+              {L('SHA-256 Mükerrer ZIP Koruması', 'Защита от дублей ZIP (SHA-256)')}
             </span>
           </div>
-          <p className="text-xs text-slate-300 mt-0.5">
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
             {L(
               'Tüm yüklenen ZIP/PDF fişlerin şirket maliyeti, 1C Taslak/Onaylı durumu, personel eşleşmesi ve 2027 mahsup havuzu.',
               'Единый реестр всех загруженных чеков: затраты, статус в 1С (Черновик/Проведён), сверка и очередь 2027 года.'
@@ -411,7 +428,7 @@ export default function PatentReceiptRegistryTab({
             type="button"
             onClick={handleExportExcel}
             disabled={filteredRows.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/20 border border-slate-300 dark:border-white/15 text-slate-800 dark:text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{L('Maliyet Reestri Excel', 'Реестр Excel')}</span>
@@ -419,7 +436,7 @@ export default function PatentReceiptRegistryTab({
           <button
             type="button"
             onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/20 border border-slate-300 dark:border-white/15 text-slate-800 dark:text-white text-xs font-semibold cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>{L('Yenile', 'Обновить')}</span>
@@ -554,14 +571,26 @@ export default function PatentReceiptRegistryTab({
                     <td className="py-1.5 px-3 text-right text-violet-600 font-bold">{b.deferred_next_year_count}</td>
                     <td className="py-1.5 px-3 text-right text-rose-600 font-bold">{b.error_count}</td>
                     <td className="py-1.5 px-3 text-right font-mono font-bold">{fmtRub(b.total_amount)}</td>
-                    <td className="py-1.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setBatchFilter(batchFilter === b.id ? 'ALL' : b.id)}
-                        className="px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer"
-                      >
-                        {batchFilter === b.id ? 'Seçili' : 'Göster'}
-                      </button>
+                    <td className="py-1.5 px-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setBatchFilter(batchFilter === b.id ? 'ALL' : b.id)}
+                          className="px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer"
+                        >
+                          {batchFilter === b.id ? L('Seçili', 'Выбран') : L('Göster', 'Показать')}
+                        </button>
+                        {b.sent_to_1c_count === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBatch(b)}
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title={L("1C'ye gönderilmemiş paketi sil", 'Удалить неотправленный пакет')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -590,19 +619,19 @@ export default function PatentReceiptRegistryTab({
               onChange={(e) => setStatusFilter(e.target.value)}
               className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
             >
-              <option value="ALL">Tüm Durumlar ({rows.length})</option>
-              <option value="READY">Hazır</option>
-              <option value="DRAFT_1C">1C Taslak ({kpis.draftCount})</option>
-              <option value="POSTED_1C">1C Onaylı ({kpis.postedCount})</option>
-              <option value="NEXT_YEAR">2027 Mahsubu Bekleyen ({kpis.nextYearPendingCount})</option>
-              <option value="ERROR">Hata / İNН ({kpis.errorCount})</option>
+              <option value="ALL">{L('Tüm Durumlar', 'Все статусы')} ({rows.length})</option>
+              <option value="READY">{L('Hazır', 'Готово')}</option>
+              <option value="DRAFT_1C">{L('1C Taslak', 'Черновик в 1С')} ({kpis.draftCount})</option>
+              <option value="POSTED_1C">{L('1C Onaylı', 'Проведён в 1С')} ({kpis.postedCount})</option>
+              <option value="NEXT_YEAR">{L('2027 Mahsubu Bekleyen', 'Ожидает 2027 г.')} ({kpis.nextYearPendingCount})</option>
+              <option value="ERROR">{L('Hata / ИНН', 'Ошибки / ИНН')} ({kpis.errorCount})</option>
             </select>
             <select
               value={yearFilter}
               onChange={(e) => setYearFilter(e.target.value)}
               className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
             >
-              <option value="ALL">Tüm Yıllar</option>
+              <option value="ALL">{L('Tüm Yıllar', 'Все годы')}</option>
               <option value="2026">2026</option>
               <option value="2027">2027</option>
             </select>

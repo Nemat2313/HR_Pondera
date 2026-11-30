@@ -1275,110 +1275,9 @@ export async function POST(request: Request) {
             };
           });
 
-        // Persist uploaded batch + all scanned receipts to SQLite Patent Cost Registry
-        try {
-          const totalBatchAmt = enriched.reduce((s, r) => s + Number(r.original_amount || r.amount || 0), 0);
-          const defBatchCnt = enriched.filter((r) => r.period_status !== 'current_year').length;
-          const errBatchCnt = enriched.filter((r) => r.inn_status === 'mismatch' || !r.requisites_ok).length;
-          const sentBatchCnt = enriched.filter((r) => r.push_status === 'posted' || r.push_status === 'draft').length;
-          const uploaderName = String(sessionUser?.name || sessionUser?.email || '');
-
-          db.prepare(`
-            INSERT INTO patent_receipt_batches (
-              id, file_name, file_sha256, file_size_bytes, tax_year,
-              total_receipts, sent_to_1c_count, deferred_next_year_count, error_count, total_amount, uploaded_by, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(id) DO UPDATE SET
-              total_receipts = excluded.total_receipts,
-              sent_to_1c_count = excluded.sent_to_1c_count,
-              deferred_next_year_count = excluded.deferred_next_year_count,
-              error_count = excluded.error_count,
-              total_amount = excluded.total_amount,
-              updated_at = CURRENT_TIMESTAMP
-          `).run(
-            batchId,
-            file.name || 'receipts.zip',
-            fileSha256,
-            buf.length,
-            taxYear,
-            enriched.length,
-            sentBatchCnt,
-            defBatchCnt,
-            errBatchCnt,
-            totalBatchAmt,
-            uploaderName
-          );
-
-          const insReg = db.prepare(`
-            INSERT INTO patent_receipt_registry (
-              id, batch_id, batch_file_name, page_number, receipt_fingerprint,
-              source_year, target_year, full_name, norm_name, tabel_no,
-              employee_matched, matched_in_1c, matched_name_1c, receipt_inn, employee_inn_1c,
-              inn_status, op_date, original_amount, amount_current_year, amount_next_year,
-              period_status, comment_current_year, comment_next_year, kbk, recipient_inn,
-              oktmo, requisites_ok, requisites_issues, status, onec_push_message, receipt_file_id, updated_at
-            ) VALUES (
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
-            )
-            ON CONFLICT(receipt_fingerprint) DO UPDATE SET
-              batch_id = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.batch_id ELSE patent_receipt_registry.batch_id END,
-              receipt_file_id = CASE WHEN patent_receipt_registry.receipt_file_id = '' THEN excluded.receipt_file_id ELSE patent_receipt_registry.receipt_file_id END,
-              updated_at = CURRENT_TIMESTAMP
-          `);
-
-          for (const r of enriched) {
-            const normDisp = String(r.full_name || '').trim().toUpperCase().replace(/Ё/g, 'Е').replace(/\s+/g, ' ');
-            const st =
-              r.push_status === 'posted'
-                ? 'posted_1c'
-                : r.push_status === 'draft'
-                ? 'draft_1c'
-                : r.period_status === 'next_year_only'
-                ? 'waiting_next_year'
-                : r.inn_status === 'mismatch' || !r.requisites_ok
-                ? 'error'
-                : 'ready';
-            insReg.run(
-              `reg_${Date.now()}_${r.page}_${Math.random().toString(36).slice(2, 6)}`,
-              batchId,
-              file.name || 'receipts.zip',
-              r.page,
-              r.receipt_fingerprint,
-              taxYear,
-              r.period_status === 'next_year_only' ? taxYear + 1 : taxYear,
-              r.full_name || '',
-              normDisp,
-              r.tabel_no || '',
-              r.tabel_no || r.matched_in_1c ? 1 : 0,
-              r.matched_in_1c ? 1 : 0,
-              r.matched_in_1c ? r.full_name || '' : '',
-              r.inn || '',
-              r.employee_inn_1c || '',
-              r.inn_status || 'missing',
-              r.op_date || '',
-              Number(r.original_amount || r.amount || 0),
-              Number(r.amount_current_year || 0),
-              Number(r.amount_next_year || 0),
-              r.period_status || 'current_year',
-              r.suggested_comment || '',
-              r.next_year_comment || '',
-              r.kbk || '',
-              r.recipient_inn || '',
-              r.oktmo || '',
-              r.requisites_ok ? 1 : 0,
-              JSON.stringify(r.requisites_issues || []),
-              st,
-              (r.requisites_issues || []).join('; '),
-              r.receipt_file_id || ''
-            );
-          }
-        } catch {}
-
+        // Do NOT auto-insert into patent_receipt_batches / patent_receipt_registry on scan
+        // so closing the OCR modal without saving doesn't leave a ghost batch.
+        // The UI explicitly calls action='save_scanned_batch' when user clicks "Reestre Kaydet (Save)" or pushes to 1C!
         const innLookupScan = buildEmployeeInnLookup(db);
         const enrichedWithFns = enriched.map((item: any) => {
           const emp = innLookupScan.find({
@@ -1405,11 +1304,18 @@ export async function POST(request: Request) {
         return NextResponse.json({
           success: true,
           batchId,
+          batchMeta: {
+            batchId,
+            fileName: file.name || 'receipts.zip',
+            fileSha256,
+            fileSizeBytes: buf.length,
+            taxYear,
+          },
           duplicateWarning: batchDuplicateWarning,
           count: enrichedWithFns.length,
           chunksProcessed: chunks.length,
           receipts: enrichedWithFns,
-          message: `${file.name}: ${enrichedWithFns.length} patent ödeme fişi AI OCR ile okundu ve Fiş Reestrine kaydedildi (${chunks.length} parça).`,
+          message: `${file.name}: ${enrichedWithFns.length} patent ödeme fişi AI OCR ile okundu (${chunks.length} parça).`,
         });
       }
 
@@ -1720,6 +1626,151 @@ export async function POST(request: Request) {
         ).run(receiptInn, nextInnStatus, id);
       }
       return NextResponse.json({ success: true, receipt_inn: receiptInn, inn_status: nextInnStatus, status: nextStatus });
+    }
+
+    if (action === 'save_scanned_batch') {
+      const bm = body?.batchMeta || {};
+      const items = Array.isArray(body?.receipts) ? body.receipts : [];
+      if (items.length === 0) {
+        return NextResponse.json({ success: false, message: 'Kaydedilecek fiş yok.' }, { status: 400 });
+      }
+      const batchId = String(bm.batchId || `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const fileName = String(bm.fileName || `receipts_${new Date().toISOString().slice(0, 10)}.zip`);
+      const fileSha256 = String(bm.fileSha256 || `manual_${Date.now()}`);
+      const fileSizeBytes = Number(bm.fileSizeBytes || 0);
+      const taxYear = Number(bm.taxYear || body?.taxYear || 2026);
+      const uploaderName = String(sessionUser?.name || sessionUser?.email || '');
+
+      const totalBatchAmt = items.reduce((s: number, r: any) => s + Number(r.original_amount ?? r.amount ?? 0), 0);
+      const defBatchCnt = items.filter((r: any) => r.period_status !== 'current_year').length;
+      const errBatchCnt = items.filter((r: any) => r.inn_status === 'mismatch' || r.requisites_ok === false || r.push_status === 'error').length;
+      const sentBatchCnt = items.filter((r: any) => r.push_status === 'posted' || r.push_status === 'draft').length;
+
+      db.prepare(`
+        INSERT INTO patent_receipt_batches (
+          id, file_name, file_sha256, file_size_bytes, tax_year,
+          total_receipts, sent_to_1c_count, deferred_next_year_count, error_count, total_amount, uploaded_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+          total_receipts = excluded.total_receipts,
+          sent_to_1c_count = excluded.sent_to_1c_count,
+          deferred_next_year_count = excluded.deferred_next_year_count,
+          error_count = excluded.error_count,
+          total_amount = excluded.total_amount,
+          updated_at = CURRENT_TIMESTAMP
+      `).run(
+        batchId,
+        fileName,
+        fileSha256,
+        fileSizeBytes,
+        taxYear,
+        items.length,
+        sentBatchCnt,
+        defBatchCnt,
+        errBatchCnt,
+        totalBatchAmt,
+        uploaderName
+      );
+
+      const insReg = db.prepare(`
+        INSERT INTO patent_receipt_registry (
+          id, batch_id, batch_file_name, page_number, receipt_fingerprint,
+          source_year, target_year, full_name, norm_name, tabel_no,
+          employee_matched, matched_in_1c, matched_name_1c, receipt_inn, employee_inn_1c,
+          inn_status, op_date, original_amount, amount_current_year, amount_next_year,
+          period_status, comment_current_year, comment_next_year, kbk, recipient_inn,
+          oktmo, requisites_ok, requisites_issues, status, onec_doc_number, onec_posted,
+          onec_push_message, receipt_file_id, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
+        )
+        ON CONFLICT(receipt_fingerprint) DO UPDATE SET
+          batch_id = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.batch_id ELSE patent_receipt_registry.batch_id END,
+          full_name = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.full_name ELSE patent_receipt_registry.full_name END,
+          receipt_inn = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.receipt_inn ELSE patent_receipt_registry.receipt_inn END,
+          inn_status = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.inn_status ELSE patent_receipt_registry.inn_status END,
+          amount_current_year = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.amount_current_year ELSE patent_receipt_registry.amount_current_year END,
+          comment_current_year = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.comment_current_year ELSE patent_receipt_registry.comment_current_year END,
+          status = CASE WHEN patent_receipt_registry.onec_doc_number = '' THEN excluded.status ELSE patent_receipt_registry.status END,
+          receipt_file_id = CASE WHEN patent_receipt_registry.receipt_file_id = '' THEN excluded.receipt_file_id ELSE patent_receipt_registry.receipt_file_id END,
+          updated_at = CURRENT_TIMESTAMP
+      `);
+
+      for (const r of items) {
+        const normDisp = String(r.full_name || '').trim().toUpperCase().replace(/Ё/g, 'Е').replace(/\s+/g, ' ');
+        const fp =
+          String(r.receipt_fingerprint || '').trim() ||
+          `${String(r.inn || '').replace(/\D/g, '') || normDisp.slice(0, 24)}|${String(r.op_date || '').slice(0, 10)}|${Math.round(Number(r.original_amount ?? r.amount ?? 0))}`;
+        const st =
+          r.push_status === 'posted'
+            ? 'posted_1c'
+            : r.push_status === 'draft'
+            ? 'draft_1c'
+            : r.period_status === 'next_year_only'
+            ? 'waiting_next_year'
+            : r.inn_status === 'mismatch' || r.requisites_ok === false || r.push_status === 'error'
+            ? 'error'
+            : 'ready';
+        insReg.run(
+          `reg_${Date.now()}_${r.page || 0}_${Math.random().toString(36).slice(2, 6)}`,
+          batchId,
+          fileName,
+          Number(r.page || 1),
+          fp,
+          taxYear,
+          r.period_status === 'next_year_only' ? taxYear + 1 : taxYear,
+          String(r.full_name || ''),
+          normDisp,
+          String(r.tabel_no || r.sicil_no || ''),
+          r.tabel_no || r.sicil_no || r.matched_in_1c ? 1 : 0,
+          r.matched_in_1c ? 1 : 0,
+          r.matched_in_1c ? String(r.full_name || '') : '',
+          String(r.inn || ''),
+          String(r.employee_inn_1c || ''),
+          String(r.inn_status || 'missing'),
+          String(r.op_date || ''),
+          Number(r.original_amount ?? r.amount ?? 0),
+          Number(r.amount ?? r.amount_current_year ?? 0),
+          Number(r.amount_next_year || 0),
+          String(r.period_status || 'current_year'),
+          String(r.suggested_comment || ''),
+          String(r.next_year_comment || ''),
+          String(r.kbk || ''),
+          String(r.recipient_inn || ''),
+          String(r.oktmo || ''),
+          r.requisites_ok === false ? 0 : 1,
+          JSON.stringify(r.requisites_issues || []),
+          st,
+          String(r.doc_number || ''),
+          r.push_status === 'posted' ? 1 : 0,
+          String(r.push_message || (r.requisites_issues || []).join('; ') || ''),
+          String(r.receipt_file_id || '')
+        );
+      }
+
+      return NextResponse.json({ success: true, batchId, savedCount: items.length });
+    }
+
+    if (action === 'delete_registry_batch') {
+      const batchId = String(body?.batchId || '').trim();
+      if (!batchId) return NextResponse.json({ success: false, message: 'Missing batchId' }, { status: 400 });
+      const sentCnt = db
+        .prepare("SELECT COUNT(*) as c FROM patent_receipt_registry WHERE batch_id = ? AND onec_doc_number != ''")
+        .get(batchId) as any;
+      if (Number(sentCnt?.c || 0) > 0) {
+        return NextResponse.json(
+          { success: false, message: "1C'ye gönderilmiş fişi olan paket silinemez." },
+          { status: 200 }
+        );
+      }
+      db.prepare('DELETE FROM patent_receipt_registry WHERE batch_id = ?').run(batchId);
+      db.prepare('DELETE FROM patent_receipt_batches WHERE id = ?').run(batchId);
+      return NextResponse.json({ success: true });
     }
 
     if (action === 'delete_registry_item') {
