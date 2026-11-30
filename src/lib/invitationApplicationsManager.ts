@@ -502,7 +502,10 @@ export function parseInvitationApplicationsExcel(buffer: Buffer, fileName: strin
   return { importedCount, updatedCount, skippedCount, sheetName };
 }
 
-export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
+export function syncApplicationsWithPersonnelAndMvd(
+  dbInstance?: any,
+  options?: { skipPersonnelBackfill?: boolean }
+): {
   enrichedSicilCount: number;
   linkedMvdCount: number;
 } {
@@ -512,173 +515,200 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
   let enrichedSicilCount = 0;
   let linkedMvdCount = 0;
 
-  // 1. Backfill missing sicil_no (and empty passport/DOB on name-only rows) from personnel & 1C ZUP
-  try {
-    const missingSicilApps = db
-      .prepare(
-        "SELECT id, sicil_no, passport_no, fio_kiril, fio_latin, birth_date, passport_issue_date FROM invitation_applications WHERE sicil_no IS NULL OR TRIM(sicil_no) = '' OR passport_no IS NULL OR TRIM(passport_no) = ''"
-      )
-      .all() as Array<{
-      id: number;
-      sicil_no: string;
-      passport_no: string;
-      fio_kiril: string;
-      fio_latin: string;
-      birth_date: string;
-      passport_issue_date: string;
-    }>;
-
-    if (missingSicilApps.length > 0) {
-      const pRows = db
+  // 1. Backfill missing sicil_no / passport / DOB from personnel & 1C ZUP (lightweight: never parses all_data_json for all rows)
+  if (!options?.skipPersonnelBackfill) {
+    try {
+      const missingSicilApps = db
         .prepare(
-          'SELECT sicil_no, ad_soyad, tam_adi_kiril, pasaport_no, dogum_tarihi, all_data_json FROM personnel'
+          "SELECT id, sicil_no, passport_no, fio_kiril, fio_latin, birth_date, passport_issue_date FROM invitation_applications WHERE sicil_no IS NULL OR TRIM(sicil_no) = '' OR passport_no IS NULL OR TRIM(passport_no) = ''"
         )
         .all() as Array<{
-        sicil_no: string;
-        ad_soyad: string;
-        tam_adi_kiril: string;
-        pasaport_no: string;
-        dogum_tarihi: string;
-        all_data_json: string;
-      }>;
-
-      type EmpBackfill = {
+        id: number;
         sicil_no: string;
         passport_no: string;
-        passport_last3: string;
+        fio_kiril: string;
+        fio_latin: string;
         birth_date: string;
         passport_issue_date: string;
-      };
+      }>;
 
-      const empByPassport = new Map<string, EmpBackfill>();
-      const empByName = new Map<string, EmpBackfill | 'AMBIGUOUS'>();
+      if (missingSicilApps.length > 0) {
+        const pRows = db
+          .prepare('SELECT sicil_no, ad_soyad, tam_adi_kiril, pasaport_no, dogum_tarihi FROM personnel')
+          .all() as Array<{
+          sicil_no: string;
+          ad_soyad: string;
+          tam_adi_kiril: string;
+          pasaport_no: string;
+          dogum_tarihi: string;
+        }>;
 
-      const registerName = (key: string, emp: EmpBackfill) => {
-        if (!key) return;
-        const existing = empByName.get(key);
-        if (!existing) {
-          empByName.set(key, emp);
-        } else if (existing !== 'AMBIGUOUS' && existing.sicil_no !== emp.sicil_no) {
-          empByName.set(key, 'AMBIGUOUS');
-        }
-      };
-
-      for (const p of pRows) {
-        const sicil = cleanStr(p.sicil_no);
-        if (!sicil) continue;
-
-        let rawPass = cleanStr(p.pasaport_no);
-        let passIssue = '';
-        if (p.all_data_json) {
-          try {
-            const j = JSON.parse(p.all_data_json);
-            const pSerie = cleanStr(j['Pasaport Seri No']);
-            if (pSerie && rawPass && !rawPass.toUpperCase().startsWith(pSerie.toUpperCase())) {
-              rawPass = `${pSerie}${rawPass}`;
-            }
-            passIssue = normalizeMessyDate(j['Pasaport Düzenleme Tarihi']).display;
-          } catch {}
-        }
-
-        const normP = normalizePassportAlnum(rawPass);
-        const last3 = normP.length >= 3 ? normP.slice(-3) : normP;
-        const emp: EmpBackfill = {
-          sicil_no: sicil,
-          passport_no: rawPass.replace(/\s+/g, '').toUpperCase(),
-          passport_last3: last3,
-          birth_date: normalizeMessyDate(p.dogum_tarihi).display,
-          passport_issue_date: passIssue,
+        type EmpBackfill = {
+          sicil_no: string;
+          fio_latin: string;
+          passport_no: string;
+          passport_last3: string;
+          birth_date: string;
+          passport_issue_date: string;
+          fromPersonnel?: boolean;
         };
 
-        if (normP) {
-          empByPassport.set(normP, emp);
-          const digits = normP.replace(/[^0-9]/g, '');
-          if (digits.length >= 6 && !empByPassport.has(digits)) {
-            empByPassport.set(digits, emp);
+        const empBySicil = new Map<string, EmpBackfill>();
+        const empByPassport = new Map<string, EmpBackfill>();
+        const empByName = new Map<string, EmpBackfill | 'AMBIGUOUS'>();
+
+        const registerName = (key: string, emp: EmpBackfill) => {
+          if (!key) return;
+          const existing = empByName.get(key);
+          if (!existing) {
+            empByName.set(key, emp);
+          } else if (existing !== 'AMBIGUOUS' && existing.sicil_no !== emp.sicil_no) {
+            empByName.set(key, 'AMBIGUOUS');
           }
-        }
+        };
 
-        registerName(normalizeNameKey(p.tam_adi_kiril), emp);
-        registerName(normalizeNameKey(p.ad_soyad), emp);
-      }
-
-      // Also check 1C ZUP official list as secondary passport->sicil source
-      try {
-        const zRows = db
-          .prepare(
-            "SELECT norm_sicil, tabel_no, fio_kiril, doc_series, doc_no, birth_date, doc_issue_date FROM zup_official_personnel WHERE doc_no IS NOT NULL AND TRIM(doc_no) != ''"
-          )
-          .all() as Array<{
-          norm_sicil: string;
-          tabel_no: string;
-          fio_kiril: string;
-          doc_series: string;
-          doc_no: string;
-          birth_date: string;
-          doc_issue_date: string;
-        }>;
-        for (const z of zRows) {
-          const sicil = cleanStr(z.norm_sicil || z.tabel_no);
+        for (const p of pRows) {
+          const sicil = cleanStr(p.sicil_no);
           if (!sicil) continue;
-          const fullP = `${cleanStr(z.doc_series)}${cleanStr(z.doc_no)}`.replace(/\s+/g, '').toUpperCase();
-          const normP = normalizePassportAlnum(fullP);
-          if (!normP) continue;
+
+          const rawPass = cleanStr(p.pasaport_no);
+          const normP = normalizePassportAlnum(rawPass);
+          const last3 = normP.length >= 3 ? normP.slice(-3) : normP;
           const emp: EmpBackfill = {
             sicil_no: sicil,
-            passport_no: fullP,
-            passport_last3: normP.length >= 3 ? normP.slice(-3) : normP,
-            birth_date: normalizeMessyDate(z.birth_date).display,
-            passport_issue_date: normalizeMessyDate(z.doc_issue_date).display,
+            fio_latin: cleanStr(p.ad_soyad),
+            passport_no: rawPass.replace(/\s+/g, '').toUpperCase(),
+            passport_last3: last3,
+            birth_date: normalizeMessyDate(p.dogum_tarihi).display,
+            passport_issue_date: '',
+            fromPersonnel: true,
           };
-          if (!empByPassport.has(normP)) empByPassport.set(normP, emp);
-          const digits = normP.replace(/[^0-9]/g, '');
-          if (digits.length >= 6 && !empByPassport.has(digits)) empByPassport.set(digits, emp);
-        }
-      } catch {}
 
-      const updFull = db.prepare(
-        `UPDATE invitation_applications
-         SET sicil_no = CASE WHEN TRIM(COALESCE(sicil_no, '')) = '' THEN ? ELSE sicil_no END,
-             passport_no = CASE WHEN TRIM(COALESCE(passport_no, '')) = '' THEN ? ELSE passport_no END,
-             passport_last3 = CASE WHEN TRIM(COALESCE(passport_last3, '')) = '' THEN ? ELSE passport_last3 END,
-             birth_date = CASE WHEN TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
-             passport_issue_date = CASE WHEN TRIM(COALESCE(passport_issue_date, '')) = '' THEN ? ELSE passport_issue_date END
-         WHERE id = ?`
-      );
+          empBySicil.set(sicil, emp);
 
-      for (const app of missingSicilApps) {
-        const cp = normalizePassportAlnum(app.passport_no);
-        const digits = cp.replace(/[^0-9]/g, '');
-        let found: EmpBackfill | undefined =
-          (cp ? empByPassport.get(cp) : undefined) ||
-          (digits.length >= 6 ? empByPassport.get(digits) : undefined);
+          if (normP) {
+            empByPassport.set(normP, emp);
+            const digits = normP.replace(/[^0-9]/g, '');
+            if (digits.length >= 6 && !empByPassport.has(digits)) {
+              empByPassport.set(digits, emp);
+            }
+          }
 
-        if (!found && !cp) {
-          const byKiril = empByName.get(normalizeNameKey(app.fio_kiril));
-          const byLatin = empByName.get(normalizeNameKey(app.fio_latin));
-          if (byKiril && byKiril !== 'AMBIGUOUS') found = byKiril;
-          else if (byLatin && byLatin !== 'AMBIGUOUS') found = byLatin;
+          registerName(normalizeNameKey(p.tam_adi_kiril), emp);
+          registerName(normalizeNameKey(p.ad_soyad), emp);
         }
 
-        if (found) {
-          const needsSicil = !cleanStr(app.sicil_no) && Boolean(found.sicil_no);
-          const needsPass = !cleanStr(app.passport_no) && Boolean(found.passport_no);
-          if (needsSicil || needsPass) {
-            updFull.run(
-              found.sicil_no,
-              found.passport_no,
-              found.passport_last3,
-              found.birth_date,
-              found.passport_issue_date,
-              app.id
-            );
-            enrichedSicilCount++;
+        // Also check 1C ZUP official list as secondary passport->sicil source
+        try {
+          const zRows = db
+            .prepare(
+              "SELECT norm_sicil, tabel_no, fio_kiril, doc_series, doc_no, birth_date, doc_issue_date FROM zup_official_personnel WHERE doc_no IS NOT NULL AND TRIM(doc_no) != ''"
+            )
+            .all() as Array<{
+            norm_sicil: string;
+            tabel_no: string;
+            fio_kiril: string;
+            doc_series: string;
+            doc_no: string;
+            birth_date: string;
+            doc_issue_date: string;
+          }>;
+          for (const z of zRows) {
+            const sicil = cleanStr(z.norm_sicil || z.tabel_no);
+            if (!sicil) continue;
+            const fullP = `${cleanStr(z.doc_series)}${cleanStr(z.doc_no)}`.replace(/\s+/g, '').toUpperCase();
+            const normP = normalizePassportAlnum(fullP);
+            if (!normP) continue;
+            const emp: EmpBackfill = {
+              sicil_no: sicil,
+              fio_latin: '',
+              passport_no: fullP,
+              passport_last3: normP.length >= 3 ? normP.slice(-3) : normP,
+              birth_date: normalizeMessyDate(z.birth_date).display,
+              passport_issue_date: normalizeMessyDate(z.doc_issue_date).display,
+            };
+            if (!empBySicil.has(sicil)) empBySicil.set(sicil, emp);
+            if (!empByPassport.has(normP)) empByPassport.set(normP, emp);
+            const digits = normP.replace(/[^0-9]/g, '');
+            if (digits.length >= 6 && !empByPassport.has(digits)) empByPassport.set(digits, emp);
+          }
+        } catch {}
+
+        // Targeted lookup for passport series & issue date ONLY for the few matched personnel rows
+        const getPersonnelJsonStmt = db.prepare(
+          'SELECT all_data_json FROM personnel WHERE sicil_no = ? LIMIT 1'
+        );
+        const updFull = db.prepare(
+          `UPDATE invitation_applications
+           SET sicil_no = CASE WHEN TRIM(COALESCE(sicil_no, '')) = '' THEN ? ELSE sicil_no END,
+               fio_latin = CASE WHEN TRIM(COALESCE(fio_latin, '')) = '' THEN ? ELSE fio_latin END,
+               passport_no = CASE WHEN TRIM(COALESCE(passport_no, '')) = '' THEN ? ELSE passport_no END,
+               passport_last3 = CASE WHEN TRIM(COALESCE(passport_last3, '')) = '' THEN ? ELSE passport_last3 END,
+               birth_date = CASE WHEN TRIM(COALESCE(birth_date, '')) = '' THEN ? ELSE birth_date END,
+               passport_issue_date = CASE WHEN TRIM(COALESCE(passport_issue_date, '')) = '' THEN ? ELSE passport_issue_date END
+           WHERE id = ?`
+        );
+
+        for (const app of missingSicilApps) {
+          const appSicil = cleanStr(app.sicil_no);
+          const cp = normalizePassportAlnum(app.passport_no);
+          const digits = cp.replace(/[^0-9]/g, '');
+          let found: EmpBackfill | undefined =
+            (appSicil ? empBySicil.get(appSicil) : undefined) ||
+            (cp ? empByPassport.get(cp) : undefined) ||
+            (digits.length >= 6 ? empByPassport.get(digits) : undefined);
+
+          if (!found && !cp) {
+            const byKiril = empByName.get(normalizeNameKey(app.fio_kiril));
+            const byLatin = empByName.get(normalizeNameKey(app.fio_latin));
+            if (byKiril && byKiril !== 'AMBIGUOUS') found = byKiril;
+            else if (byLatin && byLatin !== 'AMBIGUOUS') found = byLatin;
+          }
+
+          if (found) {
+            let finalPass = found.passport_no;
+            let finalLast3 = found.passport_last3;
+            let finalIssue = found.passport_issue_date;
+
+            if (found.fromPersonnel && (!cleanStr(app.passport_no) || !cleanStr(app.passport_issue_date))) {
+              try {
+                const jRow = getPersonnelJsonStmt.get(found.sicil_no) as { all_data_json?: string } | undefined;
+                if (jRow?.all_data_json) {
+                  const j = JSON.parse(jRow.all_data_json);
+                  const pSerie = cleanStr(j['Pasaport Seri No']);
+                  if (pSerie && finalPass && !finalPass.toUpperCase().startsWith(pSerie.toUpperCase())) {
+                    finalPass = `${pSerie}${finalPass}`;
+                    const np = normalizePassportAlnum(finalPass);
+                    finalLast3 = np.length >= 3 ? np.slice(-3) : np;
+                  }
+                  const iss = normalizeMessyDate(j['Pasaport Düzenleme Tarihi']).display;
+                  if (iss) finalIssue = iss;
+                }
+              } catch {}
+            }
+
+            const needsSicil = !appSicil && Boolean(found.sicil_no);
+            const needsPass = !cleanStr(app.passport_no) && Boolean(finalPass);
+            const needsDob = !cleanStr(app.birth_date) && Boolean(found.birth_date);
+            const needsIssue = !cleanStr(app.passport_issue_date) && Boolean(finalIssue);
+            if (needsSicil || needsPass || needsDob || needsIssue) {
+              updFull.run(
+                found.sicil_no,
+                found.fio_latin,
+                finalPass,
+                finalLast3,
+                found.birth_date,
+                finalIssue,
+                app.id
+              );
+              enrichedSicilCount++;
+            }
           }
         }
       }
+    } catch {
+      // ignore if personnel missing
     }
-  } catch {
-    // ignore if personnel missing
   }
 
   // 2. Link incoming MVD invitations (mvd_invitations) to invitation_applications
@@ -917,9 +947,10 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
         }
       }
 
-      // Greedy 1-to-1 assignment prioritizing strongest period + identity matches first
+      // Greedy 1-to-1 assignment: once identityScore >= 80 confirms same person,
+      // prioritize exact visa period match (entry_from / stay_until / petition_date) FIRST
+      // so a newer invitation never gets stolen by an older application of the same worker!
       candidatePairs.sort((a, b) => {
-        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
         if (b.periodBonus !== a.periodBonus) return b.periodBonus - a.periodBonus;
         if (b.identityScore !== a.identityScore) return b.identityScore - a.identityScore;
         if (b.mvd.id !== a.mvd.id) return b.mvd.id - a.mvd.id;
@@ -945,7 +976,6 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
         }
       }
 
-      const validMvdInvNos = new Set<string>(mvdRows.map((m) => cleanStr(m.invitation_no)));
       const updates: Array<{ id: number; invNo: string; pdf: string; rec: string }> = [];
 
       for (const app of appRows) {
@@ -963,8 +993,8 @@ export function syncApplicationsWithPersonnelAndMvd(dbInstance?: any): {
             updates.push({ id: app.id, invNo: nextInvNo, pdf: nextPdf, rec: nextRec });
           }
           linkedMvdCount++;
-        } else if (app.matched_invitation_no && !validMvdInvNos.has(cleanStr(app.matched_invitation_no))) {
-          // Clear stale link only if the invitation no longer exists in mvd_invitations
+        } else if (mvdRows.length > 0 && app.matched_invitation_no) {
+          // Clear stale or reassigned link (e.g. invitation moved from older application row to true matching period)
           updates.push({ id: app.id, invNo: '', pdf: '', rec: '' });
         }
       }
@@ -1217,10 +1247,19 @@ export function getInvitationApplicationsPayload(options?: { skipSync?: boolean 
   const db = getDb();
   ensureInvitationApplicationsTable(db);
 
-  // Keep application statuses automatically synchronized with incoming MVD invitations
+  // Keep application statuses automatically synchronized with incoming MVD invitations.
+  // Personnel backfill is throttled to once per 5 min on GET; MVD PDF linking runs every time (<20ms).
   if (!options?.skipSync) {
     try {
-      syncApplicationsWithPersonnelAndMvd(db);
+      const gState = globalThis as Record<string, any>;
+      const nowMs = Date.now();
+      const shouldBackfill =
+        !gState.__ponderaInvAppsLastBackfillMs ||
+        nowMs - Number(gState.__ponderaInvAppsLastBackfillMs) > 5 * 60 * 1000;
+      syncApplicationsWithPersonnelAndMvd(db, { skipPersonnelBackfill: !shouldBackfill });
+      if (shouldBackfill) {
+        gState.__ponderaInvAppsLastBackfillMs = nowMs;
+      }
     } catch {}
   }
 
