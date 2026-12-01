@@ -1,0 +1,95 @@
+name: Setup & Run Encrypted Google Drive Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_backup_now:
+        description: 'Run an immediate verified backup after installing cron'
+        type: boolean
+        default: true
+
+jobs:
+  setup-gdrive-backup:
+    name: Install rclone + Daily Encrypted Backup on HR_Pondera VPS
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload HR_Pondera backup script to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: 89.111.152.49
+          username: root
+          password: ${{ secrets.SERVER_PASSWORD }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          source: "scripts/gdrive_daily_backup.sh"
+          target: "/tmp"
+          strip_components: 1
+
+      - name: Install rclone, configure crypt remote, register daily cron, and test
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
+          RUN_BACKUP_NOW: ${{ inputs.run_backup_now }}
+        with:
+          host: 89.111.152.49
+          username: root
+          password: ${{ secrets.SERVER_PASSWORD }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          envs: RCLONE_CONF_B64,RUN_BACKUP_NOW
+          script_stop: true
+          command_timeout: 25m
+          script: |
+            set -Eeuo pipefail
+
+            if [ -z "${RCLONE_CONF_B64:-}" ]; then
+              echo "ERROR: RCLONE_CONF_B64 secret is missing." >&2
+              exit 1
+            fi
+
+            echo "=== 1. Ensuring rclone is installed ==="
+            if ! command -v rclone >/dev/null 2>&1; then
+              apt-get update -qq && apt-get install -y -qq unzip curl >/dev/null 2>&1 || true
+              curl -fsSL https://rclone.org/install.sh | bash
+            fi
+            rclone version | head -n 2
+
+            echo "=== 2. Installing encrypted rclone configuration ==="
+            mkdir -p /root/.config/rclone
+            chmod 700 /root/.config/rclone
+            printf '%s' "$RCLONE_CONF_B64" | base64 -d > /root/.config/rclone/rclone.conf
+            chmod 600 /root/.config/rclone/rclone.conf
+
+            # Verify Drive connectivity
+            rclone about gdrive:
+
+            echo "=== 3. Installing /usr/local/bin/pondera_gdrive_backup.sh ==="
+            sed -i 's/\r$//' /tmp/gdrive_daily_backup.sh
+            mv /tmp/gdrive_daily_backup.sh /usr/local/bin/pondera_gdrive_backup.sh
+            chmod 700 /usr/local/bin/pondera_gdrive_backup.sh
+
+            echo "=== 4. Scheduling daily cron at 03:45 Moscow time ==="
+            TZ_OFFSET="$(date +%z)"
+            if [ "$TZ_OFFSET" = "+0300" ]; then
+              CRON_SCHED="45 3 * * *"
+            else
+              CRON_SCHED="45 0 * * *"
+            fi
+            echo "Server timezone: $(date +%Z) ($TZ_OFFSET) -> cron: $CRON_SCHED"
+            cat > /etc/cron.d/pondera-gdrive-backup <<EOF
+            SHELL=/bin/bash
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            ${CRON_SCHED} root /usr/local/bin/pondera_gdrive_backup.sh >> /var/log/gdrive_backup.log 2>&1
+            EOF
+            chmod 644 /etc/cron.d/pondera-gdrive-backup
+            touch /var/log/gdrive_backup.log
+            chmod 640 /var/log/gdrive_backup.log
+
+            if [ "${RUN_BACKUP_NOW:-true}" = "true" ]; then
+              echo "=== 5. Running immediate live encrypted backup test ==="
+              /usr/local/bin/pondera_gdrive_backup.sh 2>&1 | tee -a /var/log/gdrive_backup.log
+              echo "=== Remote verification (HR_Pondera) ==="
+              rclone lsl gdrive_crypt:HR_Pondera/db_daily | tail -n 5
+              rclone size gdrive_crypt:HR_Pondera
+            fi
