@@ -83,8 +83,7 @@ jobs:
 
             if [ "${RUN_BACKUP_NOW:-true}" = "true" ]; then
               echo "=== 5. Running immediate live encrypted backup test ==="
-              pkill -f "pondera_gdrive_backup.sh" 2>/dev/null || true
-              pkill -f "rclone copy.*gdrive_crypt:HR_Pondera" 2>/dev/null || true
+              pkill -x rclone 2>/dev/null || true
               sleep 1
               /usr/local/bin/pondera_gdrive_backup.sh 2>&1 | tee -a /var/log/gdrive_backup.log
               echo "=== Remote verification (HR_Pondera) ==="
