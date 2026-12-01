@@ -38,10 +38,9 @@ jobs:
           password: ${{ secrets.SERVER_PASSWORD }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           envs: RCLONE_CONF_B64,RUN_BACKUP_NOW
-          script_stop: true
           command_timeout: 25m
           script: |
-            set -Eeuo pipefail
+            set -euo pipefail
 
             if [ -z "${RCLONE_CONF_B64:-}" ]; then
               echo "ERROR: RCLONE_CONF_B64 secret is missing." >&2
@@ -71,20 +70,16 @@ jobs:
 
             echo "=== 4. Scheduling daily cron at 03:45 Moscow time ==="
             TZ_OFFSET="$(date +%z)"
-            if [ "$TZ_OFFSET" = "+0300" ]; then
-              CRON_SCHED="45 3 * * *"
-            else
-              CRON_SCHED="45 0 * * *"
-            fi
+            case "$TZ_OFFSET" in
+              +0300) CRON_SCHED="45 3 * * *" ;;
+              *)     CRON_SCHED="45 0 * * *" ;;
+            esac
             echo "Server timezone: $(date +%Z) ($TZ_OFFSET) -> cron: $CRON_SCHED"
-            cat > /etc/cron.d/pondera-gdrive-backup <<EOF
-            SHELL=/bin/bash
-            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-            ${CRON_SCHED} root /usr/local/bin/pondera_gdrive_backup.sh >> /var/log/gdrive_backup.log 2>&1
-            EOF
+            printf 'SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n%s root /usr/local/bin/pondera_gdrive_backup.sh >> /var/log/gdrive_backup.log 2>&1\n' "$CRON_SCHED" > /etc/cron.d/pondera-gdrive-backup
             chmod 644 /etc/cron.d/pondera-gdrive-backup
             touch /var/log/gdrive_backup.log
             chmod 640 /var/log/gdrive_backup.log
+            cat /etc/cron.d/pondera-gdrive-backup
 
             if [ "${RUN_BACKUP_NOW:-true}" = "true" ]; then
               echo "=== 5. Running immediate live encrypted backup test ==="
