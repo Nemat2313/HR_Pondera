@@ -4,10 +4,10 @@ set -Eeuo pipefail
 # ==============================================================================
 # HR_Pondera -> Google Drive (rclone crypt) Daily Automated Encrypted Backup
 # Backs up:
-#   1. All SQLite databases via atomic hot Python sqlite3.backup() + integrity_check + gzip + sha256
-#   2. Uploaded files (uploads/, public/uploads/) via incremental append-only rclone copy
-#   3. App configs (.env*, ecosystem.config.*, nginx)
-# Retains 90 days of daily DB & config snapshots; keeps uploaded files forever.
+#   1. All SQLite databases via atomic hot Python sqlite3.backup() + quick_check + gzip + sha256 (90d retention)
+#   2. App configs (.env*, ecosystem.config.*, nginx) (90d retention)
+#   3. Uploaded files & non-DB data full archive (.tar.gz + sha256) (30d retention)
+#      Single-stream tar upload avoids Google Drive per-file API rate limits.
 # ==============================================================================
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -16,7 +16,8 @@ LOCK_FILE="/var/lock/pondera_gdrive_backup.lock"
 REMOTE="gdrive_crypt:HR_Pondera"
 TS="$(date -u +%Y%m%d_%H%M%S)"
 TMP_DIR="$(mktemp -d /tmp/pondera_gdrive_backup.XXXXXX)"
-RETENTION_DAYS="90d"
+DB_RETENTION="90d"
+FILES_RETENTION="30d"
 
 log() {
   printf '[%s] [pondera-backup] %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$*"
@@ -77,7 +78,7 @@ if not check or check[0] != "ok":
     raise SystemExit(f"SQLite integrity check failed for {src_path}: {check}")
 PYEOF
 
-  gzip -9 "$SNAP_FILE"
+  gzip -6 "$SNAP_FILE"
   chmod 600 "$GZ_FILE"
   (cd "$TMP_DIR" && sha256sum "$(basename "$GZ_FILE")" > "$(basename "$SHA_FILE")")
   chmod 600 "$SHA_FILE"
@@ -99,42 +100,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 2. Uploads & Data Files (incremental append-only copy — never deletes Drive files)
-# ------------------------------------------------------------------------------
-for sub in uploads public/uploads storage; do
-  SRC_DIR="${APP_DIR}/${sub}"
-  if [ -d "$SRC_DIR" ]; then
-    DIR_SIZE="$(du -sh "$SRC_DIR" 2>/dev/null | awk '{print $1}' || echo 'unknown')"
-    log "Syncing ${SRC_DIR} (${DIR_SIZE}) -> ${REMOTE}/uploads_sync/${sub}/..."
-    rclone copy "$SRC_DIR" "${REMOTE}/uploads_sync/${sub}/" \
-      --transfers=4 \
-      --checkers=8 \
-      --retries=3 \
-      --low-level-retries=10 \
-      --fast-list \
-      --drive-chunk-size=64M \
-      --exclude "*.tmp" \
-      --exclude ".DS_Store"
-  fi
-done
-
-if [ -d "${APP_DIR}/data" ]; then
-  log "Syncing non-DB files in ${APP_DIR}/data -> ${REMOTE}/uploads_sync/data/..."
-  rclone copy "${APP_DIR}/data" "${REMOTE}/uploads_sync/data/" \
-    --transfers=4 \
-    --checkers=8 \
-    --retries=3 \
-    --low-level-retries=10 \
-    --fast-list \
-    --exclude "*.db" \
-    --exclude "*.db-wal" \
-    --exclude "*.db-shm" \
-    --exclude "*.sqlite*" \
-    --exclude "*.tmp"
-fi
-
-# ------------------------------------------------------------------------------
-# 3. Configuration & Environment Backup (encrypted on Drive)
+# 2. Configuration & Environment Backup (encrypted on Drive)
 # ------------------------------------------------------------------------------
 CFG_ARCHIVE="${TMP_DIR}/pondera_config_${TS}.tar.gz"
 CFG_ITEMS=()
@@ -156,14 +122,47 @@ if [ "${#CFG_ITEMS[@]}" -gt 0 ]; then
     chmod 600 "$CFG_ARCHIVE"
     rclone copy "$CFG_ARCHIVE" "${REMOTE}/config_daily/" --retries=3 --low-level-retries=10
     log "Config archive uploaded ($(du -h "$CFG_ARCHIVE" | awk '{print $1}'))."
+    rm -f "$CFG_ARCHIVE"
   fi
 fi
 
 # ------------------------------------------------------------------------------
-# 4. Retention Pruning (90 days for daily DB dumps & config archives)
+# 3. Uploads & Non-DB Data Files (single-stream encrypted tar.gz — fast & atomic)
 # ------------------------------------------------------------------------------
-log "Pruning DB & config snapshots older than ${RETENTION_DAYS}..."
-rclone delete "${REMOTE}/db_daily" --min-age "$RETENTION_DAYS" || true
-rclone delete "${REMOTE}/config_daily" --min-age "$RETENTION_DAYS" || true
+DATA_DIRS=()
+for sub in uploads public/uploads storage data; do
+  [ -d "${APP_DIR}/${sub}" ] && DATA_DIRS+=("$sub")
+done
+
+if [ "${#DATA_DIRS[@]}" -gt 0 ]; then
+  FILES_ARCHIVE="${TMP_DIR}/pondera_files_${TS}.tar.gz"
+  FILES_SHA="${FILES_ARCHIVE}.sha256"
+  log "Archiving ${DATA_DIRS[*]} from ${APP_DIR}..."
+  tar -C "$APP_DIR" -cf - \
+    --exclude='*.db' \
+    --exclude='*.db-wal' \
+    --exclude='*.db-shm' \
+    --exclude='*.sqlite*' \
+    --exclude='*.tmp' \
+    --exclude='.DS_Store' \
+    "${DATA_DIRS[@]}" 2>/dev/null | gzip -1 > "$FILES_ARCHIVE"
+  chmod 600 "$FILES_ARCHIVE"
+  (cd "$TMP_DIR" && sha256sum "$(basename "$FILES_ARCHIVE")" > "$(basename "$FILES_SHA")")
+  chmod 600 "$FILES_SHA"
+  ARCH_SIZE="$(du -h "$FILES_ARCHIVE" | awk '{print $1}')"
+  log "Uploading files archive (${ARCH_SIZE}) -> ${REMOTE}/files_daily/..."
+  rclone copy "$FILES_ARCHIVE" "${REMOTE}/files_daily/" --retries=3 --low-level-retries=10 --drive-chunk-size=64M
+  rclone copy "$FILES_SHA" "${REMOTE}/files_daily/" --retries=3 --low-level-retries=10
+  rm -f "$FILES_ARCHIVE" "$FILES_SHA"
+  log "Files archive uploaded successfully (${ARCH_SIZE})."
+fi
+
+# ------------------------------------------------------------------------------
+# 4. Retention Pruning (90d for DB & configs, 30d for files archives)
+# ------------------------------------------------------------------------------
+log "Pruning old snapshots (DB/config > ${DB_RETENTION}, files > ${FILES_RETENTION})..."
+rclone delete "${REMOTE}/db_daily" --min-age "$DB_RETENTION" || true
+rclone delete "${REMOTE}/config_daily" --min-age "$DB_RETENTION" || true
+rclone delete "${REMOTE}/files_daily" --min-age "$FILES_RETENTION" || true
 
 log "=== HR_Pondera encrypted Google Drive backup finished successfully ==="
