@@ -4,7 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import * as XLSX from 'xlsx';
 import { getDb } from './db';
-import { classifyWorkPermitFromRow } from './workPermits';
+import { classifyWorkPermitFromRow, buildNormalizedDateSql } from './workPermits';
+import { NON_TRANSFER_ENTRY_SQL, NON_TRANSFER_EXIT_SQL } from './interSiteTransfers';
 import {
   computeZupVsRealReconciliation,
   extractZupReportDate,
@@ -1750,12 +1751,245 @@ export function buildReportEmailHtml(
     };
   }
 
-  // --- REPORT 4: Management & Turnover Summary ---
+  // --- REPORT 4: Management & Turnover Summary (with Executive Dashboard Visual Charts) ---
   const vksRow = (recon.byPermitStatus || []).find((p: any) => p.key === 'VKS');
   const vksCount = vksRow?.realActiveCount || 0;
   const vksPct = s.realActiveTotal > 0 ? ((vksCount / s.realActiveTotal) * 100).toFixed(1) : '0.0';
-  const regionSummaryHtml = (recon.byRegion || [])
-    .filter((r: any) => r.realActive > 0)
+
+  // Fetch main dashboard metrics directly from active personnel table (Direkt/Endirekt, Citizenship, Gender, Age, 7d/30d Turnover)
+  const collarRows = db
+    .prepare(
+      `SELECT
+        CASE
+          WHEN LOWER(TRIM(COALESCE(endirekt_direkt, ''))) LIKE '%endirekt%' OR LOWER(TRIM(COALESCE(endirekt_direkt, ''))) LIKE '%indirect%' THEN 'Endirekt'
+          WHEN LOWER(TRIM(COALESCE(endirekt_direkt, ''))) LIKE '%direkt%' OR LOWER(TRIM(COALESCE(endirekt_direkt, ''))) LIKE '%direct%' THEN 'Direkt'
+          ELSE 'Belirsiz'
+        END as label,
+        COUNT(*) as count
+       FROM personnel
+       WHERE COALESCE(guncel_durum, '') NOT IN ('İşten Çıkış', 'Pasif', 'Çıkış')
+       GROUP BY label`
+    )
+    .all() as Array<{ label: string; count: number }>;
+
+  const direktCount = collarRows.find((r) => r.label === 'Direkt')?.count || 0;
+  const endirektCount = collarRows.find((r) => r.label === 'Endirekt')?.count || 0;
+  const unknownCollarCount = collarRows.find((r) => r.label === 'Belirsiz')?.count || 0;
+  const collarTotal = Math.max(1, direktCount + endirektCount + unknownCollarCount);
+  const direktPct = Number(((direktCount / collarTotal) * 100).toFixed(1));
+  const endirektPct = Number(((endirektCount / collarTotal) * 100).toFixed(1));
+  const unknownCollarPct = Math.max(0, Number((100 - direktPct - endirektPct).toFixed(1)));
+  const directPerIndirect = endirektCount > 0 ? (direktCount / endirektCount).toFixed(1) : '—';
+
+  const natRows = db
+    .prepare(
+      `SELECT COALESCE(NULLIF(TRIM(uyruk), ''), 'Diğer') as label, COUNT(*) as count
+       FROM personnel
+       WHERE COALESCE(guncel_durum, '') NOT IN ('İşten Çıkış', 'Pasif', 'Çıkış')
+       GROUP BY label
+       ORDER BY count DESC
+       LIMIT 8`
+    )
+    .all() as Array<{ label: string; count: number }>;
+
+  const genderRows = db
+    .prepare(
+      `SELECT
+        CASE
+          WHEN LOWER(TRIM(COALESCE(cinsiyet, ''))) IN ('erkek', 'e', 'm', 'male', 'мужской', 'муж') THEN 'Erkek'
+          WHEN LOWER(TRIM(COALESCE(cinsiyet, ''))) IN ('kadin', 'kadın', 'k', 'f', 'female', 'женский', 'жен') THEN 'Kadın'
+          ELSE 'Belirsiz'
+        END as label,
+        COUNT(*) as count
+       FROM personnel
+       WHERE COALESCE(guncel_durum, '') NOT IN ('İşten Çıkış', 'Pasif', 'Çıkış')
+       GROUP BY label`
+    )
+    .all() as Array<{ label: string; count: number }>;
+
+  const maleCount = genderRows.find((g) => g.label === 'Erkek')?.count || 0;
+  const femaleCount = genderRows.find((g) => g.label === 'Kadın')?.count || 0;
+  const knownGenderTotal = Math.max(1, maleCount + femaleCount);
+  const malePct = ((maleCount / knownGenderTotal) * 100).toFixed(1);
+  const femalePct = ((femaleCount / knownGenderTotal) * 100).toFixed(1);
+
+  let avgAgeStr = '—';
+  try {
+    const ageRes = db
+      .prepare(
+        `SELECT ROUND(AVG(age), 1) as avg_age FROM (
+          SELECT CASE
+            WHEN dogum_tarihi LIKE '____-__-__%' THEN 2026 - CAST(substr(dogum_tarihi, 1, 4) AS INTEGER)
+            WHEN dogum_tarihi LIKE '__.__.____%' THEN 2026 - CAST(substr(dogum_tarihi, 7, 4) AS INTEGER)
+            ELSE NULL END as age
+          FROM personnel
+          WHERE COALESCE(guncel_durum, '') NOT IN ('İşten Çıkış', 'Pasif', 'Çıkış') AND length(dogum_tarihi) >= 4
+        ) WHERE age BETWEEN 18 AND 85`
+      )
+      .get() as { avg_age?: number } | undefined;
+    if (ageRes?.avg_age) avgAgeStr = `${ageRes.avg_age} yaş`;
+  } catch { /* ignore */ }
+
+  // 7-day & 30-day real entries/exits (excluding inter-site transfers)
+  const inDateSql = buildNormalizedDateSql('ise_giris_tarihi');
+  const outDateSql = buildNormalizedDateSql('cikis_tarihi');
+  const nowDate = new Date();
+  const isoMinusDays = (days: number) => {
+    const d = new Date(nowDate.getTime() - days * 86400000);
+    return d.toISOString().slice(0, 10);
+  };
+  const d7Iso = isoMinusDays(7);
+  const d30Iso = isoMinusDays(30);
+
+  let in7 = 0, out7 = 0, in30 = 0, out30 = 0;
+  try {
+    in7 = (db.prepare(`SELECT COUNT(*) as c FROM personnel WHERE (${inDateSql}) >= ? AND ${NON_TRANSFER_ENTRY_SQL}`).get(d7Iso) as any)?.c || 0;
+    out7 = (db.prepare(`SELECT COUNT(*) as c FROM personnel WHERE (${outDateSql}) >= ? AND ${NON_TRANSFER_EXIT_SQL}`).get(d7Iso) as any)?.c || 0;
+    in30 = (db.prepare(`SELECT COUNT(*) as c FROM personnel WHERE (${inDateSql}) >= ? AND ${NON_TRANSFER_ENTRY_SQL}`).get(d30Iso) as any)?.c || 0;
+    out30 = (db.prepare(`SELECT COUNT(*) as c FROM personnel WHERE (${outDateSql}) >= ? AND ${NON_TRANSFER_EXIT_SQL}`).get(d30Iso) as any)?.c || 0;
+  } catch { /* ignore */ }
+
+  // Reusable email-native horizontal bar chart builder (100% Gmail / Yandex / Outlook compatible)
+  const renderHorizontalBarChart = (
+    items: Array<{ label: string; count: number; color: string; extra?: string }>,
+    denom: number
+  ) => {
+    const maxVal = Math.max(1, ...items.map((i) => i.count));
+    return items
+      .map((item) => {
+        const pctOfTotal = denom > 0 ? ((item.count / denom) * 100).toFixed(1) : '0.0';
+        const barW = Math.max(3, Math.round((item.count / maxVal) * 100));
+        return `
+        <tr>
+          <td width="30%" style="padding: 5px 8px 5px 0; font-size: 11.5px; color: #1e293b; font-weight: 600; white-space: nowrap;">${item.label}</td>
+          <td width="46%" style="padding: 5px 8px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#e2e8f0" style="background-color: #e2e8f0; border-radius: 6px; overflow: hidden;">
+              <tr>
+                <td width="${barW}%" height="14" bgcolor="${item.color}" style="background-color: ${item.color}; font-size: 1px; line-height: 14px; border-radius: 6px;">&nbsp;</td>
+                <td style="font-size: 1px; line-height: 14px;">&nbsp;</td>
+              </tr>
+            </table>
+          </td>
+          <td width="24%" align="right" style="padding: 5px 0 5px 6px; font-size: 11.5px; color: #0f172a; white-space: nowrap;">
+            <strong>${fmtNum(item.count)}</strong> <span style="color: #64748b;">(%${pctOfTotal})</span>${item.extra ? ` <span style="color:#059669; font-size:10.5px;">${item.extra}</span>` : ''}
+          </td>
+        </tr>`;
+      })
+      .join('');
+  };
+
+  // Stacked ratio bar for Direkt vs Endirekt
+  const collarChartHtml = `
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 18px; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden;">
+      <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
+        <td style="padding: 12px 14px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 8px;">
+            <tr>
+              <td style="font-size: 13px; font-weight: 700; color: #0f172a;">⚖️ Direkt (Mavi Yaka) / Endirekt (Beyaz Yaka) Oranı</td>
+              <td align="right" style="font-size: 11.5px; color: #475569;">Endirekt Oranı: <strong style="color: #2563eb;">%${endirektPct}</strong> • Oran: <strong>1 : ${directPerIndirect}</strong></td>
+            </tr>
+          </table>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-radius: 8px; overflow: hidden;">
+            <tr>
+              ${direktPct > 0 ? `<td width="${Math.max(5, Math.round(direktPct))}%" height="26" bgcolor="#0d9488" align="center" style="background-color: #0d9488; color: #ffffff; font-size: 11px; font-weight: 700;">Direkt %${direktPct}</td>` : ''}
+              ${endirektPct > 0 ? `<td width="${Math.max(5, Math.round(endirektPct))}%" height="26" bgcolor="#2563eb" align="center" style="background-color: #2563eb; color: #ffffff; font-size: 11px; font-weight: 700;">Endirekt %${endirektPct}</td>` : ''}
+              ${unknownCollarPct > 0 ? `<td width="${Math.max(2, Math.round(unknownCollarPct))}%" height="26" bgcolor="#94a3b8" align="center" style="background-color: #94a3b8; color: #ffffff; font-size: 10px; font-weight: 600;">${unknownCollarPct >= 6 ? `%${unknownCollarPct}` : '&nbsp;'}</td>` : ''}
+            </tr>
+          </table>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top: 8px; font-size: 11.5px; color: #334155;">
+            <tr>
+              <td><span style="display:inline-block;width:10px;height:10px;background:#0d9488;border-radius:2px;margin-right:5px;"></span><strong>Direkt (Mavi Yaka):</strong> ${fmtNum(direktCount)} kişi (%${direktPct})</td>
+              <td><span style="display:inline-block;width:10px;height:10px;background:#2563eb;border-radius:2px;margin-right:5px;"></span><strong>Endirekt (Beyaz Yaka):</strong> ${fmtNum(endirektCount)} kişi (%${endirektPct})</td>
+              <td align="right" style="color:#64748b;">Erkek/Kadın: <strong>%${malePct} / %${femalePct}</strong> • Ort. Yaş: <strong>${avgAgeStr}</strong></td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  `;
+
+  // Turnover 7d / 30d visual comparison chart
+  const maxTurn = Math.max(1, in7, out7, in30, out30);
+  const turnoverChartHtml = `
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 18px; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden;">
+      <tr bgcolor="#ffffff" style="background-color: #ffffff;">
+        <td style="padding: 12px 14px;">
+          <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">📈 Giriş / Çıkış Hareket Grafiği (Şirket İçi Transferler Hariç)</div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            <tr>
+              <td width="50%" valign="top" style="padding-right: 10px;">
+                <div style="font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 6px;">Son 7 Gün (Net: ${in7 - out7 >= 0 ? `+${fmtNum(in7 - out7)}` : fmtNum(in7 - out7)})</div>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td width="52" style="font-size: 11px; color: #047857; font-weight: 600; padding: 3px 0;">Giriş</td>
+                    <td style="padding: 3px 6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#e2e8f0" style="border-radius:4px;"><tr><td width="${Math.max(4, Math.round((in7 / maxTurn) * 100))}%" height="12" bgcolor="#10b981" style="border-radius:4px;font-size:1px;">&nbsp;</td><td>&nbsp;</td></tr></table></td>
+                    <td width="42" align="right" style="font-size: 11.5px; font-weight: 700; color: #047857;">+${fmtNum(in7)}</td>
+                  </tr>
+                  <tr>
+                    <td width="52" style="font-size: 11px; color: #b91c1c; font-weight: 600; padding: 3px 0;">Çıkış</td>
+                    <td style="padding: 3px 6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#e2e8f0" style="border-radius:4px;"><tr><td width="${Math.max(4, Math.round((out7 / maxTurn) * 100))}%" height="12" bgcolor="#ef4444" style="border-radius:4px;font-size:1px;">&nbsp;</td><td>&nbsp;</td></tr></table></td>
+                    <td width="42" align="right" style="font-size: 11.5px; font-weight: 700; color: #b91c1c;">-${fmtNum(out7)}</td>
+                  </tr>
+                </table>
+              </td>
+              <td width="50%" valign="top" style="padding-left: 10px; border-left: 1px solid #e2e8f0;">
+                <div style="font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 6px;">Son 30 Gün (Net: ${in30 - out30 >= 0 ? `+${fmtNum(in30 - out30)}` : fmtNum(in30 - out30)})</div>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td width="52" style="font-size: 11px; color: #047857; font-weight: 600; padding: 3px 0;">Giriş</td>
+                    <td style="padding: 3px 6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#e2e8f0" style="border-radius:4px;"><tr><td width="${Math.max(4, Math.round((in30 / maxTurn) * 100))}%" height="12" bgcolor="#10b981" style="border-radius:4px;font-size:1px;">&nbsp;</td><td>&nbsp;</td></tr></table></td>
+                    <td width="42" align="right" style="font-size: 11.5px; font-weight: 700; color: #047857;">+${fmtNum(in30)}</td>
+                  </tr>
+                  <tr>
+                    <td width="52" style="font-size: 11px; color: #b91c1c; font-weight: 600; padding: 3px 0;">Çıkış</td>
+                    <td style="padding: 3px 6px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#e2e8f0" style="border-radius:4px;"><tr><td width="${Math.max(4, Math.round((out30 / maxTurn) * 100))}%" height="12" bgcolor="#ef4444" style="border-radius:4px;font-size:1px;">&nbsp;</td><td>&nbsp;</td></tr></table></td>
+                    <td width="42" align="right" style="font-size: 11.5px; font-weight: 700; color: #b91c1c;">-${fmtNum(out30)}</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  `;
+
+  // Permit Status chart
+  const permitColors: Record<string, string> = {
+    VKS: '#6366f1',
+    PATENT: '#f59e0b',
+    RF: '#10b981',
+    EAEU: '#06b6d4',
+    RNR: '#8b5cf6',
+    RVP_VNJ: '#ec4899',
+  };
+  const permitItems = (recon.byPermitStatus || [])
+    .filter((p: any) => (p.realActiveCount || 0) > 0)
+    .sort((a: any, b: any) => (b.realActiveCount || 0) - (a.realActiveCount || 0))
+    .slice(0, 7)
+    .map((p: any) => ({
+      label: p.labelTr || p.key,
+      count: p.realActiveCount || 0,
+      color: permitColors[p.key] || '#64748b',
+    }));
+
+  const sitePalette = ['#0284c7', '#2563eb', '#4f46e5', '#0d9488', '#059669', '#d97706', '#7c3aed', '#64748b'];
+  const activeRegions = (recon.byRegion || []).filter((r: any) => r.realActive > 0);
+  const regionChartItems = activeRegions.slice(0, 8).map((r: any, idx: number) => ({
+    label: r.region,
+    count: r.realActive,
+    color: sitePalette[idx % sitePalette.length],
+    extra: `1C:%${r.officialRatePct}`,
+  }));
+
+  const natPalette = ['#4f46e5', '#0284c7', '#0d9488', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#64748b'];
+  const natChartItems = natRows.map((n, idx) => ({
+    label: n.label,
+    count: n.count,
+    color: natPalette[idx % natPalette.length],
+  }));
+
+  const regionSummaryHtml = activeRegions
     .map((r: any, idx: number) => {
       const rowBg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
       return `
@@ -1768,7 +2002,7 @@ export function buildReportEmailHtml(
     })
     .join('');
 
-  const subject = `📊 [Pondera İK] Yönetim & Kadro Turnover Özeti (${msk.dateDisplay} — Aktif: ${fmtNum(s.realActiveTotal)})`;
+  const subject = `📊 [Pondera İK] Yönetim & Kadro Turnover Özeti (${msk.dateDisplay} — Aktif: ${fmtNum(s.realActiveTotal)} | Endirekt: %${endirektPct})`;
   const kpiHtml = renderKpiGrid4([
     {
       label: 'TOPLAM AKTİF KADRO',
@@ -1779,9 +2013,9 @@ export function buildReportEmailHtml(
       valueHex: '#0f172a',
     },
     {
-      label: 'PONDERA ANA KADRO',
-      value: fmtNum(s.realActiveMainFirm),
-      sub: `Taşeron: ${fmtNum(s.realActiveSubcon)}`,
+      label: 'DİREKT / ENDİREKT',
+      value: `%${direktPct} / %${endirektPct}`,
+      sub: `${fmtNum(direktCount)} / ${fmtNum(endirektCount)} kişi`,
       bgHex: '#ecfdf5',
       borderHex: '#a7f3d0',
       valueHex: '#047857',
@@ -1795,9 +2029,9 @@ export function buildReportEmailHtml(
       valueHex: '#1d4ed8',
     },
     {
-      label: 'ŞANTİYE TRANSFERİ',
-      value: fmtNum(s.zupTransferPermitCheckCount || 0),
-      sub: 'Giriş & Çıkıştan Hariç (Ayrı)',
+      label: 'ANA FİRMA / TAŞERON',
+      value: fmtNum(s.realActiveMainFirm),
+      sub: `Taşeron: ${fmtNum(s.realActiveSubcon)} • Transfer: ${fmtNum(s.zupTransferPermitCheckCount || 0)}`,
       bgHex: '#eef2ff',
       borderHex: '#c7d2fe',
       valueHex: '#3730a3',
@@ -1806,7 +2040,43 @@ export function buildReportEmailHtml(
 
   const bodyHtml = `
     ${kpiHtml}
-    <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏗 Şantiye / Bölge Bazlı Aktif Kadro Dağılımı</h3>
+    ${collarChartHtml}
+    ${turnoverChartHtml}
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 18px; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden;">
+      <tr bgcolor="#ffffff" style="background-color: #ffffff;">
+        <td style="padding: 12px 14px;">
+          <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">🏗 Şantiye / Bölge Bazlı Aktif Kadro Grafiği</div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            ${renderHorizontalBarChart(regionChartItems, s.realActiveTotal)}
+          </table>
+        </td>
+      </tr>
+    </table>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 18px; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden;">
+      <tr bgcolor="#ffffff" style="background-color: #ffffff;">
+        <td style="padding: 12px 14px;">
+          <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">🛂 Çalışma İzni &amp; Statü Dağılım Grafiği</div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            ${renderHorizontalBarChart(permitItems, s.realActiveTotal)}
+          </table>
+        </td>
+      </tr>
+    </table>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 18px; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden;">
+      <tr bgcolor="#ffffff" style="background-color: #ffffff;">
+        <td style="padding: 12px 14px;">
+          <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">🌍 Vatandaşlık (Uyruk) Dağılımı (İlk 8)</div>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            ${renderHorizontalBarChart(natChartItems, s.realActiveTotal)}
+          </table>
+        </td>
+      </tr>
+    </table>
+
+    <h3 style="margin: 0 0 8px; font-size: 14px; color: #0f172a;">📋 Şantiye / Bölge Bazlı Detay Tablosu</h3>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; font-size: 12px; border: 1px solid #cbd5e1;">
       <thead>
         <tr bgcolor="#f1f5f9" style="background-color: #f1f5f9;">
