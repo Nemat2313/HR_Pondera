@@ -52,13 +52,14 @@ except ImportError:
 
 DEFAULT_CONFIG = {
     "FORM_URL": "https://www.gosuslugi.ru/600585/1/form",
-    "COMPANY_ADDRESS": "121108, г. Москва, ул. Ивана Франко, д. 8",
+    "COMPANY_ADDRESS": "",
     "TYPE_COMPANY": "Российская коммерческая организация",
-    "OKVED_TEXT": "Деятельность в области инженерных",
-    "WORK_REGION": "Тюменская",
-    "WORK_ADDRESS": "626150, обл. Тюменская, г. Тобольск, тер. Восточный промышленный район, кв-л. 5-й",
-    "WORK_POSTAL_CODE": "626150",
-    "UFMS_DEPARTMENT": "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ",
+    "OKVED_CODE": "41.20",
+    "OKVED_TEXT": "Строительство жилых и нежилых зданий",
+    "WORK_REGION": "Ленинградская",
+    "WORK_ADDRESS": "188471, обл. Ленинградская, р-н. Кингисеппский, п. Усть-Луга",
+    "WORK_POSTAL_CODE": "188471",
+    "UFMS_DEPARTMENT": "",
     "PERIOD_START": "01.07.2026",
     "PERIOD_END": "30.09.2026",
     "PERIOD_CODE": "2026-3",
@@ -670,8 +671,30 @@ class GosuslugiVksBot:
         self.page.keyboard.press("Control+A")
         self.page.keyboard.press("Backspace")
         self.page.wait_for_timeout(80)
-        self.page.keyboard.type(val, delay=delay)
+        if val == ".":
+            # insert_text inserts literal '.' regardless of OS keyboard layout (avoids RU 'ю' mapping)
+            self.page.keyboard.insert_text(".")
+        else:
+            self.page.keyboard.type(val, delay=delay)
         self.page.wait_for_timeout(200)
+        try:
+            cur_v = (loc.input_value() or "").strip()
+            if not cur_v or (val == "." and cur_v != "."):
+                self.page.evaluate(
+                    """({ sel, text }) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return;
+                        el.focus();
+                        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                        if (setter) setter.call(el, text);
+                        else el.value = text;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }""",
+                    {"sel": selector.replace(":visible", ""), "text": val},
+                )
+        except Exception:
+            pass
         self.page.keyboard.press("Tab")
         self.page.wait_for_timeout(180)
         return True
@@ -1121,7 +1144,11 @@ class GosuslugiVksBot:
         return True
 
     def sanitize_cyrillic_field(
-        self, text: Any, fallback: str = "", allow_digits_punct: bool = True
+        self,
+        text: Any,
+        fallback: str = "",
+        allow_digits_punct: bool = True,
+        allow_dot_placeholder: bool = False,
     ) -> str:
         """
         Ensures fields that Gosuslugi requires in Russian ('Фамилия', 'Имя', 'Отчество',
@@ -1129,10 +1156,13 @@ class GosuslugiVksBot:
         1) Automatically translates common Latin geographical/passport terms (e.g. 'KUSHINAGAR, UTTAR PRADESH' -> 'КУШИНАГАР, УТТАР ПРАДЕШ')
         2) Phonetically transliterates any remaining Latin/Turkish characters into Russian Cyrillic
         3) Strips any forbidden symbols outside Gosuslugi's whitelist and limits length to 99 chars.
+        When `allow_dot_placeholder=True`, preserves a single '.' placeholder (for absent Фамилия/Имя).
         """
         s = str(text or "").strip()
         if not s:
             return fallback
+        if allow_dot_placeholder and s == ".":
+            return "."
 
         # Common multi-word & single-word Latin place/authority dictionary
         word_map = [
@@ -1371,10 +1401,34 @@ class GosuslugiVksBot:
 
             # 2) Step 6: Personal Details (Фамилия, Имя, Отчество, Дата рождения, Гражданство, Место рождения, Пол)
             if self.page.locator("#si13_lastNameRu:visible, #si13_firstNameRu:visible, #dic13_ctz:visible").count() > 0 or "Шаг 6" in step_name:
+                empty_placeholders = ("нет", "-", "—", "не заполнено", "none", "null", ".")
                 citizenship = self.sanitize_cyrillic_field(row.get("ТекущееГражданство", "Турция"), fallback="Турция", allow_digits_punct=False)
-                last_name = self.sanitize_cyrillic_field(row.get("Фамилия", ""), fallback="Нет", allow_digits_punct=False)
-                first_name = self.sanitize_cyrillic_field(row.get("Имя", ""), fallback="Нет", allow_digits_punct=False)
-                middle_name = self.sanitize_cyrillic_field(row.get("Отчество", ""), fallback="НЕТ", allow_digits_punct=False)
+                raw_last = str(row.get("Фамилия") or "").strip()
+                last_name = (
+                    "."
+                    if (not raw_last or raw_last.lower() in empty_placeholders)
+                    else self.sanitize_cyrillic_field(raw_last, fallback=".", allow_digits_punct=False, allow_dot_placeholder=True)
+                )
+                if not last_name or last_name.lower() in empty_placeholders:
+                    last_name = "."
+
+                raw_first = str(row.get("Имя") or "").strip()
+                first_name = (
+                    "."
+                    if (not raw_first or raw_first.lower() in empty_placeholders)
+                    else self.sanitize_cyrillic_field(raw_first, fallback=".", allow_digits_punct=False, allow_dot_placeholder=True)
+                )
+                if not first_name or first_name.lower() in empty_placeholders:
+                    first_name = "."
+
+                raw_mid = str(row.get("Отчество") or "").strip()
+                if not raw_mid or raw_mid.lower() in empty_placeholders:
+                    middle_name = ""
+                else:
+                    middle_name = self.sanitize_cyrillic_field(raw_mid, fallback="", allow_digits_punct=False)
+                    if middle_name.lower() in empty_placeholders:
+                        middle_name = ""
+
                 bdate_str = str(row.get("ДатаРождения", "")).strip()
                 pob_val = self.sanitize_cyrillic_field(row.get("МестоРождения", ""), fallback=citizenship, allow_digits_punct=True)
                 gender = str(row.get("Пол", "Мужской")).strip()
@@ -1390,7 +1444,8 @@ class GosuslugiVksBot:
                     self.type_masked_input("#si13_firstNameRu, input[name*='firstNameRu']", first_name, delay=30)
                     repaired = True
 
-                if self.is_input_empty_or_invalid("#si13_secondNameRu, input[name*='secondNameRu']"):
+                # Отчество ('При наличии'): only repair if non-empty; leave blank when absent
+                if middle_name and self.is_input_empty_or_invalid("#si13_secondNameRu, input[name*='secondNameRu']"):
                     logger.info(f"Auto-repair Step 6: Re-filling Отчество ('{middle_name}')...")
                     self.type_masked_input("#si13_secondNameRu, input[name*='secondNameRu']", middle_name, delay=30)
                     repaired = True
@@ -2228,21 +2283,58 @@ class GosuslugiVksBot:
         logger.info(f"Step 6: Filling VKS Specialist Personal Info for {full_name}...")
         self.check_and_handle_error_modal()
 
+        empty_placeholders = ("нет", "-", "—", "не заполнено", "none", "null", ".")
         citizenship = self.sanitize_cyrillic_field(
             row.get("ТекущееГражданство", "Турция"), fallback="Турция", allow_digits_punct=False
         )
-        clean_last_name = self.sanitize_cyrillic_field(last_name, fallback="Нет", allow_digits_punct=False)
-        clean_first_name = self.sanitize_cyrillic_field(first_name, fallback="Нет", allow_digits_punct=False)
-        clean_middle_name = self.sanitize_cyrillic_field(
-            middle_name if middle_name else "НЕТ", fallback="НЕТ", allow_digits_punct=False
-        )
+        raw_last_vks = str(last_name or "").strip()
+        if not raw_last_vks or raw_last_vks.lower() in empty_placeholders:
+            clean_last_name = "."
+            logger.info("Step 6: Фамилия отсутствует -> подставляем «.» (точка).")
+        else:
+            clean_last_name = self.sanitize_cyrillic_field(
+                raw_last_vks, fallback=".", allow_digits_punct=False, allow_dot_placeholder=True
+            )
+            if not clean_last_name or clean_last_name.lower() in empty_placeholders:
+                clean_last_name = "."
+
+        raw_first_vks = str(first_name or "").strip()
+        if not raw_first_vks or raw_first_vks.lower() in empty_placeholders:
+            clean_first_name = "."
+            logger.info("Step 6: Имя отсутствует -> подставляем «.» (точка).")
+        else:
+            clean_first_name = self.sanitize_cyrillic_field(
+                raw_first_vks, fallback=".", allow_digits_punct=False, allow_dot_placeholder=True
+            )
+            if not clean_first_name or clean_first_name.lower() in empty_placeholders:
+                clean_first_name = "."
+
+        raw_mid_vks = str(middle_name or "").strip()
+        if not raw_mid_vks or raw_mid_vks.lower() in empty_placeholders:
+            clean_middle_name = ""
+            logger.info("Step 6: Отчество отсутствует -> оставляем поле пустым (без «Нет»).")
+        else:
+            clean_middle_name = self.sanitize_cyrillic_field(raw_mid_vks, fallback="", allow_digits_punct=False)
+            if clean_middle_name.lower() in empty_placeholders:
+                clean_middle_name = ""
 
         last_name_input.wait_for(state="visible", timeout=15000)
         self.type_masked_input("#si13_lastNameRu, input[name*='lastNameRu']", clean_last_name, delay=25)
 
-        # First Name & Middle Name
+        # First Name & Middle Name (leave Отчество blank when absent)
         self.type_masked_input("#si13_firstNameRu, input[name*='firstNameRu']", clean_first_name, delay=25)
-        self.type_masked_input("#si13_secondNameRu, input[name*='secondNameRu']", clean_middle_name, delay=25)
+        if clean_middle_name:
+            self.type_masked_input("#si13_secondNameRu, input[name*='secondNameRu']", clean_middle_name, delay=25)
+        else:
+            try:
+                sec_loc = self.page.locator("#si13_secondNameRu:visible, input[name*='secondNameRu']:visible").first
+                if sec_loc.count() > 0 and (sec_loc.input_value() or "").strip():
+                    sec_loc.click(timeout=1500)
+                    self.page.keyboard.press("Control+A")
+                    self.page.keyboard.press("Backspace")
+                    self.page.keyboard.press("Tab")
+            except Exception:
+                pass
 
         # Birth Date (di13_birth / __.__.____)
         bdate_str = str(row.get("ДатаРождения", "")).strip()
@@ -2865,11 +2957,14 @@ class GosuslugiVksBot:
 
     def ensure_moscow_mvd_department(self) -> bool:
         """
-        Ensures that on Step 12 ('Подразделение МВД, куда отправится уведомление' /
-        'Выберите подразделение МВД, куда отправится уведомление'), the robot clicks 'Изменить'
-        if needed, types 'МОСКВЕ' into #dic18_byHand, and selects
-        'ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ'
-        before clicking 'Продолжить'.
+        Handles Step 12 ('Подразделение МВД, куда отправится уведомление' /
+        'Выберите подразделение МВД, куда отправится уведомление'):
+        - When UFMS_DEPARTMENT is EMPTY (default auto mode):
+          Keeps Gosuslugi's auto-selected regional MVD matching the work address
+          (e.g. ОПВМ ОМВД России по Кингисеппскому району Ленинградской области)
+          WITHOUT clicking 'Изменить', and clicks 'Продолжить'.
+        - When UFMS_DEPARTMENT is configured (e.g. 'Москве' or custom MVD name):
+          Clicks 'Изменить' if needed and selects the configured MVD department.
         Returns True if this step handled an action on the MVD screen.
         """
         if self._click_step13_confirm_js():
@@ -2877,9 +2972,15 @@ class GosuslugiVksBot:
         if self._has_advanced_past_step12_js():
             return False
 
-        target_dept = str(self.cfg.get("UFMS_DEPARTMENT", "")).strip()
-        if not target_dept or "ТЮМЕН" in target_dept.upper():
-            target_dept = "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ"
+        raw_target = str(self.cfg.get("UFMS_DEPARTMENT", "")).strip()
+        auto_mode = not bool(raw_target)
+        is_moscow_target = (not auto_mode) and ("МОСКВ" in raw_target.upper())
+        target_dept = (
+            "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ"
+            if (is_moscow_target and len(raw_target) < 20)
+            else raw_target
+        )
+        search_word = "МОСКВЕ" if is_moscow_target else target_dept
 
         # Inspect current Step 12 state via instant non-blocking JS (never hangs on Playwright locators)
         state = {}
@@ -2898,7 +2999,7 @@ class GosuslugiVksBot:
                     const izmBtn = Array.from(document.querySelectorAll("lib-button[data-button-type='skipstep'] button, button"))
                         .find(b => vis(b) && (b.innerText || '').trim().includes('Изменить'));
                     const h1 = Array.from(document.querySelectorAll('h1, h2, h3'))
-                        .find(h => vis(h) && (h.innerText || '').includes('подразделение МВД'));
+                        .find(h => vis(h) && (h.innerText || '').toLowerCase().includes('подразделение мвд'));
                     return {
                         hasReadonly: vis(dic18),
                         readonlyVal: dic18 ? (dic18.value || '').trim() : '',
@@ -2914,18 +3015,28 @@ class GosuslugiVksBot:
         # Case A: Pre-selected MVD screen ('Подразделение МВД, куда отправится уведомление') with #dic18 & 'Изменить' button
         if state.get("hasReadonly") or state.get("hasIzmenit"):
             cur_dept = str(state.get("readonlyVal") or "").strip()
-            cur_dept_up = cur_dept.upper()
-            # IMPORTANT: For Moscow addresses (e.g. Merkez Ofis '121087, г. Москва, Береговой проезд, д. 5А, корп. 1'),
-            # Gosuslugi pre-selects the local district OVM ('ОТДЕЛ ПО ВОПРОСАМ МИГРАЦИИ ОМВД РОССИИ ПО РАЙОНУ ФИЛЕВСКИЙ ПАРК Г. МОСКВЫ'),
-            # which contains 'МОСКВ' ('Г. МОСКВЫ') but is NOT the VKS department ('ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ')!
-            is_exact_vks_moscow_dept = (
-                "ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ" in cur_dept_up
-                and "МОСКВ" in cur_dept_up
-                and "РАЙОН" not in cur_dept_up
-            )
-            if not is_exact_vks_moscow_dept:
+            if auto_mode:
                 logger.info(
-                    f"Step 12: Pre-selected MVD is '{cur_dept or 'non-VKS-Moscow'}' -> clicking 'Изменить' to select '{target_dept}'..."
+                    f"Step 12 (VKS): Авто-режим МВД (настройка пустая) -> оставляем подразделение Госуслуг по адресу работы ('{cur_dept or 'по умолчанию'}') и нажимаем 'Продолжить'..."
+                )
+                self._click_step12_continue_js()
+                self.page.wait_for_timeout(1500)
+                return True
+
+            cur_dept_up = cur_dept.upper()
+            if is_moscow_target:
+                is_matching_dept = (
+                    "ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ" in cur_dept_up
+                    and "МОСКВ" in cur_dept_up
+                    and "РАЙОН" not in cur_dept_up
+                )
+            else:
+                target_up = target_dept.upper()
+                is_matching_dept = bool(cur_dept_up and (target_up in cur_dept_up or cur_dept_up in target_up))
+
+            if not is_matching_dept:
+                logger.info(
+                    f"Step 12: Pre-selected MVD is '{cur_dept or 'non-matching'}' -> clicking 'Изменить' to select '{target_dept}'..."
                 )
                 byhand_visible = False
                 for izm_try in range(1, 4):
@@ -2973,6 +3084,9 @@ class GosuslugiVksBot:
 
         # Case B: Manual MVD lookup screen ('Выберите подразделение МВД, куда отправится уведомление') with #dic18_byHand
         if state.get("hasByHand") or state.get("hasMvdHeading"):
+            if auto_mode:
+                search_word = str(self.cfg.get("WORK_REGION") or "Ленинградская").strip()
+                target_dept = search_word
             self.enable_background_focus_emulation()
             for mvd_try in range(1, 7):
                 if self._click_step13_confirm_js():
@@ -2992,7 +3106,7 @@ class GosuslugiVksBot:
                     return True
 
                 logger.info(
-                    f"Step 12 (Attempt {mvd_try}/6): Typing 'МОСКВЕ' in #dic18_byHand to select '{target_dept}'..."
+                    f"Step 12 (Attempt {mvd_try}/6): Typing '{search_word}' in #dic18_byHand to select '{target_dept}'..."
                 )
                 self.enable_background_focus_emulation()
                 if mvd_try >= 4:
@@ -3024,7 +3138,7 @@ class GosuslugiVksBot:
                         self.page.keyboard.press("Control+A")
                         self.page.keyboard.press("Backspace")
                         self.page.wait_for_timeout(150)
-                        self.page.keyboard.type("МОСКВЕ", delay=75)
+                        self.page.keyboard.type(search_word, delay=45 if len(search_word) > 12 else 75)
                         self.page.wait_for_timeout(150)
                     if mvd_try >= 4:
                         byhand_loc = self.page.locator("input#dic18_byHand:visible, lib-lookup input.search-input:visible").first
@@ -3032,44 +3146,42 @@ class GosuslugiVksBot:
                             byhand_loc.click(timeout=1500)
                             self.page.keyboard.press("Control+A")
                             self.page.keyboard.press("Backspace")
-                            byhand_loc.press_sequentially("МОСКВЕ", delay=85)
+                            byhand_loc.press_sequentially(search_word, delay=50)
 
-                    # Background-window guarantee: If Chrome is behind Edge and OS keystrokes didn't populate #dic18_byHand
-                    # or didn't fire Angular's (input) listener, set value via native HTMLInputElement prototype setter & dispatch events!
+                    # Background-window guarantee: set value via native HTMLInputElement prototype setter & dispatch events!
                     self.page.evaluate(
-                        """() => {
+                        """(word) => {
                             const inp = document.querySelector('input#dic18_byHand, lib-lookup input.search-input');
                             if (!inp) return;
                             inp.focus();
                             inp.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
                             inp.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
                             const cur = (inp.value || '').trim().toUpperCase();
-                            if (!cur.includes('МОСКВ')) {
+                            const targetUp = word.trim().toUpperCase();
+                            if (!cur || !cur.includes(targetUp.slice(0, 5))) {
                                 const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-                                const word = 'МОСКВЕ';
-                                let acc = '';
-                                for (const ch of word) {
-                                    acc += ch;
-                                    if (nativeSetter) nativeSetter.call(inp, acc);
-                                    else inp.value = acc;
-                                    inp.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
-                                    try {
-                                        inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' }));
-                                    } catch (e) {
-                                        inp.dispatchEvent(new Event('input', { bubbles: true }));
-                                    }
-                                    inp.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, cancelable: true }));
-                                }
-                                inp.dispatchEvent(new Event('change', { bubbles: true }));
-                            } else {
+                                if (nativeSetter) nativeSetter.call(inp, word);
+                                else inp.value = word;
+                                const lastCh = word.slice(-1) || ' ';
+                                inp.dispatchEvent(new KeyboardEvent('keydown', { key: lastCh, bubbles: true, cancelable: true }));
                                 try {
-                                    inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: 'Е', inputType: 'insertText' }));
+                                    inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: word, inputType: 'insertText' }));
                                 } catch (e) {
                                     inp.dispatchEvent(new Event('input', { bubbles: true }));
                                 }
-                                inp.dispatchEvent(new KeyboardEvent('keyup', { key: 'Е', bubbles: true, cancelable: true }));
+                                inp.dispatchEvent(new KeyboardEvent('keyup', { key: lastCh, bubbles: true, cancelable: true }));
+                                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                            } else {
+                                const lastCh = word.slice(-1) || ' ';
+                                try {
+                                    inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: lastCh, inputType: 'insertText' }));
+                                } catch (e) {
+                                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                                }
+                                inp.dispatchEvent(new KeyboardEvent('keyup', { key: lastCh, bubbles: true, cancelable: true }));
                             }
-                        }"""
+                        }""",
+                        search_word,
                     )
                 except Exception as e:
                     logger.warning(f"Step 12 input typing note: {e}")
@@ -3104,7 +3216,7 @@ class GosuslugiVksBot:
                     dom_opt = None
                     try:
                         dom_opt = self.page.evaluate(
-                            """() => {
+                            """({ isMoscow, targetUp, searchUp }) => {
                                 const inp = document.querySelector('input#dic18_byHand, lib-lookup input.search-input');
                                 const inpRect = inp ? inp.getBoundingClientRect() : null;
 
@@ -3129,13 +3241,14 @@ class GosuslugiVksBot:
                                     const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toUpperCase();
                                     if (!txt || txt.length > 240 || txt === 'ПРОДОЛЖИТЬ' || txt === 'ИЗМЕНИТЬ' || txt === 'НАЗАД') continue;
 
-                                    const isMoscowMvd =
-                                        !txt.includes('РАЙОН') && (
+                                    const isMatchMvd = isMoscow
+                                        ? (!txt.includes('РАЙОН') && (
                                             (txt.includes('ТРУДОВОЙ МИГРАЦИИ') && txt.includes('МОСКВ')) ||
                                             txt.includes('УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ')
-                                        );
+                                          ))
+                                        : (txt.includes(targetUp) || (searchUp.length >= 5 && txt.includes(searchUp)));
 
-                                    if (!isMoscowMvd) continue;
+                                    if (!isMatchMvd) continue;
 
                                     // If input is visible, option must be below or near the input box
                                     if (inpRect && inpRect.width > 20) {
@@ -3175,7 +3288,12 @@ class GosuslugiVksBot:
                                     };
                                 }
                                 return null;
-                            }"""
+                            }""",
+                            {
+                                "isMoscow": is_moscow_target,
+                                "targetUp": target_dept.upper(),
+                                "searchUp": search_word.upper(),
+                            },
                         )
                     except Exception:
                         dom_opt = None
@@ -3221,27 +3339,29 @@ class GosuslugiVksBot:
                     # Fast in-place nudge at 1.5s (tick==6) and 3.25s (tick==13) ONLY if dropdown option hasn't appeared yet
                     if tick in (6, 13) and not dom_opt:
                         try:
+                            last_ch = search_word[-1] if search_word else "Е"
                             self.enable_background_focus_emulation()
                             self.page.keyboard.press("End")
                             self.page.keyboard.press("Backspace")
                             self.page.wait_for_timeout(80)
-                            self.page.keyboard.type("Е", delay=50)
+                            self.page.keyboard.type(last_ch, delay=50)
                             self.page.evaluate(
-                                """() => {
+                                """({ word, lastCh }) => {
                                     const inp = document.querySelector('input#dic18_byHand, lib-lookup input.search-input');
                                     if (!inp) return;
                                     inp.focus();
                                     inp.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
                                     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-                                    if (nativeSetter) nativeSetter.call(inp, 'МОСКВЕ');
-                                    else inp.value = 'МОСКВЕ';
+                                    if (nativeSetter) nativeSetter.call(inp, word);
+                                    else inp.value = word;
                                     try {
-                                        inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: 'Е', inputType: 'insertText' }));
+                                        inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: lastCh, inputType: 'insertText' }));
                                     } catch (e) {
                                         inp.dispatchEvent(new Event('input', { bubbles: true }));
                                     }
-                                    inp.dispatchEvent(new KeyboardEvent('keyup', { key: 'Е', bubbles: true, cancelable: true }));
-                                }"""
+                                    inp.dispatchEvent(new KeyboardEvent('keyup', { key: lastCh, bubbles: true, cancelable: true }));
+                                }""",
+                                {"word": search_word, "lastCh": last_ch},
                             )
                         except Exception:
                             pass
@@ -3372,11 +3492,13 @@ class GosuslugiVksBot:
             return False
 
     def _is_step12_continue_ready_js(self) -> bool:
-        """Non-blocking JS check: returns True if the 'Продолжить' button on Step 12/14 is visible, enabled, and NOT on an unselected/district MVD screen."""
+        """Non-blocking JS check: returns True if 'Продолжить' on Step 12/14 is visible, enabled, and matches the configured MVD mode (auto or custom)."""
         try:
+            cfg_ufms = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip().upper()
+            is_moscow_cfg = bool(cfg_ufms and "МОСКВ" in cfg_ufms)
             return bool(
                 self.page.evaluate(
-                    """() => {
+                    """({ cfgUfms, isMoscowCfg }) => {
                         const vis = (el) => {
                             if (!el) return false;
                             const r = el.getBoundingClientRect();
@@ -3384,14 +3506,19 @@ class GosuslugiVksBot:
                             const st = window.getComputedStyle(el);
                             return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05;
                         };
-                        // Never allow clicking 'Продолжить' while #dic18 (readonly pre-selected MVD) or 'Изменить' button is visible with a non-VKS/district MVD!
                         const dic18 = document.querySelector('input#dic18');
                         const izmBtn = Array.from(document.querySelectorAll("lib-button[data-button-type='skipstep'] button, button"))
                             .find(b => vis(b) && (b.innerText || '').trim().includes('Изменить'));
-                        if (vis(dic18) || izmBtn) {
+                        // Only enforce a specific MVD match when UFMS_DEPARTMENT is explicitly configured;
+                        // when empty (auto mode), keep Gosuslugi's auto-selected regional MVD!
+                        if (cfgUfms && (vis(dic18) || izmBtn)) {
                             const valUp = dic18 ? (dic18.value || '').trim().toUpperCase() : '';
-                            const isExactVks = valUp.includes('ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ') && valUp.includes('МОСКВ') && !valUp.includes('РАЙОН');
-                            if (!isExactVks) return false;
+                            if (isMoscowCfg) {
+                                const isExactVks = valUp.includes('ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ') && valUp.includes('МОСКВ') && !valUp.includes('РАЙОН');
+                                if (!isExactVks) return false;
+                            } else if (!valUp || (!valUp.includes(cfgUfms) && !cfgUfms.includes(valUp))) {
+                                return false;
+                            }
                         }
 
                         const btns = Array.from(document.querySelectorAll(
@@ -3415,7 +3542,8 @@ class GosuslugiVksBot:
                         if (isDisabled) return false;
 
                         return true;
-                    }"""
+                    }""",
+                    {"cfgUfms": cfg_ufms, "isMoscowCfg": is_moscow_cfg},
                 )
             )
         except Exception:
@@ -4539,7 +4667,7 @@ class GosuslugiVksBot:
         Builds clean employee full name for PDF filename, stripping placeholder values like 'Нет'.
         Example: Фамилия='Нет', Имя='АДЖАД', Отчество='Нет' -> 'АДЖАД'
         """
-        skip_tokens = {"нет", "не заполнено", "отсутствует", "-", "none", "null", "no", ""}
+        skip_tokens = {"нет", "не заполнено", "отсутствует", "-", "—", ".", "none", "null", "no", ""}
         parts = []
         for key in ("Фамилия", "Имя", "Отчество"):
             val = str(row.get(key, "")).strip()

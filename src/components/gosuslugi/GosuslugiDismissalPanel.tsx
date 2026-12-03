@@ -122,15 +122,22 @@ const CITIZENSHIP_MAP_RU: Record<string, string> = {
   RUSYA: 'Россия',
 };
 
-function normalizeEmptyToNet(val?: string | null): string {
+const EMPTY_NAME_PLACEHOLDERS = new Set([
+  '-', '—', '–', 'нет', 'не указано', 'не заполнено', 'yok', 'none', 'null', '.',
+]);
+
+function normalizeNameRequiredToDot(val?: string | null): string {
   const v = String(val ?? '').trim();
-  if (
-    !v ||
-    ['-', '—', '–', 'нет', 'не указано', 'не заполнено', 'yok', 'none', 'null'].includes(
-      v.toLowerCase()
-    )
-  ) {
-    return 'Нет';
+  if (!v || EMPTY_NAME_PLACEHOLDERS.has(v.toLowerCase())) {
+    return '.';
+  }
+  return v;
+}
+
+function normalizeOptionalPatronymic(val?: string | null): string {
+  const v = String(val ?? '').trim();
+  if (!v || EMPTY_NAME_PLACEHOLDERS.has(v.toLowerCase())) {
+    return '';
   }
   return v;
 }
@@ -230,12 +237,9 @@ export function validateDismissalWorkerRecord(
     issues.push({ field, ru, tr });
   };
 
-  // 1. Name
-  if (!w.firstName || !w.firstName.trim()) {
-    addIssue('name', 'Не указано Имя', 'Ad (Имя) alanı boş');
-  }
-  if (!w.lastName || !w.lastName.trim()) {
-    addIssue('name', 'Не указана Фамилия (если нет — «Нет»)', 'Soyadı (Фамилия) boş (yoksa «Нет»)');
+  // 1. Name (allow empty Фамилия OR empty Имя — robot enters '.' for the missing one)
+  if (!w.firstName?.trim() && !w.lastName?.trim()) {
+    addIssue('name', 'Не указаны ФИО (Имя / Фамилия)', 'Ad / Soyad (ФИО) alanı boş');
   }
 
   // 2. Citizenship
@@ -638,8 +642,8 @@ export default function GosuslugiDismissalPanel({
 
       const rawMapped: GosuslugiDismissalWorkerRecord[] = json.data.map((w: any) => ({
         ...w,
-        lastName: normalizeEmptyToNet(w.lastName),
-        middleName: normalizeEmptyToNet(w.middleName),
+        lastName: normalizeNameRequiredToDot(w.lastName),
+        middleName: normalizeOptionalPatronymic(w.middleName),
         voluntaryResignation: w.voluntaryResignation || defaultVoluntary,
       }));
 
@@ -776,9 +780,9 @@ export default function GosuslugiDismissalPanel({
             status: 'pending',
             sicil: sicilVal,
             code: codeVal,
-            lastName: normalizeEmptyToNet(lName),
+            lastName: normalizeNameRequiredToDot(lName),
             firstName: fName,
-            middleName: normalizeEmptyToNet(getVal(r, idxMiddleName)),
+            middleName: normalizeOptionalPatronymic(getVal(r, idxMiddleName)),
             birthDate: formatDateRu(r[idxBirthDate]),
             gender: getVal(r, idxGender) || 'Мужской',
             hireDate: formatDateRu(r[idxHireDate]),
@@ -964,9 +968,9 @@ export default function GosuslugiDismissalPanel({
     list.map((w) => ({
       Sicil: w.sicil,
       Код: w.code || w.sicil,
-      Фамилия: normalizeEmptyToNet(w.lastName),
-      Имя: w.firstName,
-      Отчество: normalizeEmptyToNet(w.middleName),
+      Фамилия: normalizeNameRequiredToDot(w.lastName),
+      Имя: normalizeNameRequiredToDot(w.firstName),
+      Отчество: normalizeOptionalPatronymic(w.middleName),
       ДатаРождения: w.birthDate,
       Пол: w.gender,
       ДатаПриема: w.hireDate,

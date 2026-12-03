@@ -544,11 +544,20 @@ export default function GosuslugiRegistrationPanel({
     setStartingRobot(true);
     setFeedback(null);
     try {
+      const emptyNameRe = /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i;
+      const toDot = (v?: string) => {
+        const s = String(v || '').trim();
+        return !s || emptyNameRe.test(s) ? '.' : s;
+      };
+      const toBlank = (v?: string) => {
+        const s = String(v || '').trim();
+        return !s || emptyNameRe.test(s) ? '' : s;
+      };
       const records = selected.map((w) => ({
         Sicil: w.sicil,
-        Фамилия: w.famRu || w.adSoyad.split(' ')[0] || '',
-        Имя: w.imyaRu || w.adSoyad.split(' ')[1] || '',
-        Отчество: w.otchRu || '',
+        Фамилия: toDot(w.famRu || w.adSoyad.split(' ')[0]),
+        Имя: toDot(w.imyaRu || w.adSoyad.split(' ')[1]),
+        Отчество: toBlank(w.otchRu),
         'Фамилия(lat)': w.famLat,
         'Имя(lat)': w.imyaLat,
         'Отчество(lat)': w.otchLat,

@@ -294,6 +294,15 @@ function normalizeIncomingWorker(
     Number(raw.assignedComputer || raw.assigned_computer) ||
     (rowOrder <= 944 ? 1 : rowOrder <= 1544 ? 3 : rowOrder <= 2488 ? 2 : 4);
 
+  const cleanOptPatronymic = (v: unknown) => {
+    const s = String(v ?? '').trim();
+    return !s || /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i.test(s) ? '' : s;
+  };
+  const cleanReqSurname = (v: unknown) => {
+    const s = String(v ?? '').trim();
+    return !s || /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i.test(s) ? '.' : s;
+  };
+
   const workerObj: Record<string, any> = {
     id: raw.id || `master-vks-${rowKey}`,
     sicil: sicilNo,
@@ -301,9 +310,9 @@ function normalizeIncomingWorker(
     rowOrder,
     rowKey,
     assignedComputer,
-    lastName: String(raw.lastName ?? raw['Фамилия'] ?? 'Нет').trim(),
+    lastName: cleanReqSurname(raw.lastName ?? raw['Фамилия']),
     firstName: String(raw.firstName ?? raw['Имя'] ?? '').trim(),
-    middleName: String(raw.middleName ?? raw['Отчество'] ?? 'НЕТ').trim() || 'НЕТ',
+    middleName: cleanOptPatronymic(raw.middleName ?? raw['Отчество']),
     birthDate: String(raw.birthDate ?? raw['ДатаРождения'] ?? raw['Дата рождения'] ?? '').trim(),
     gender: String(raw.gender ?? raw['Пол'] ?? 'Мужской').trim() || 'Мужской',
     citizenship: String(raw.citizenship ?? raw['ТекущееГражданство'] ?? 'Турция').trim() || 'Турция',
@@ -951,13 +960,16 @@ export async function POST(request: Request) {
             sicil: targetRowKey,
             // Preserve non-empty fields from safePrev or personnel DB if incoming field is empty/default
             lastName: hasIncomingName
-              ? norm.workerObj.lastName || safePrev.lastName || 'Нет'
-              : safePrev.lastName || norm.workerObj.lastName || 'Нет',
+              ? norm.workerObj.lastName || safePrev.lastName || '.'
+              : safePrev.lastName || norm.workerObj.lastName || '.',
             firstName: norm.workerObj.firstName || safePrev.firstName || '',
-            middleName:
-              norm.workerObj.middleName && String(norm.workerObj.middleName).trim().toUpperCase() !== 'НЕТ'
-                ? norm.workerObj.middleName
-                : safePrev.middleName || norm.workerObj.middleName || 'НЕТ',
+            middleName: (() => {
+              const cleanMid = (v: unknown) => {
+                const s = String(v ?? '').trim();
+                return !s || /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i.test(s) ? '' : s;
+              };
+              return cleanMid(norm.workerObj.middleName) || cleanMid(safePrev.middleName);
+            })(),
             birthDate: norm.workerObj.birthDate || safePrev.birthDate || '',
             placeOfBirth:
               hasIncomingName && norm.workerObj.placeOfBirth

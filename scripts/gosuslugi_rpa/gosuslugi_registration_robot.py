@@ -353,8 +353,29 @@ class GosuslugiRegistrationRobot:
             self.page.keyboard.press("Control+A")
             self.page.keyboard.press("Backspace")
             self.page.wait_for_timeout(80)
-            loc.press_sequentially(val, delay=delay)
+            if val == ".":
+                self.page.keyboard.insert_text(".")
+            else:
+                loc.press_sequentially(val, delay=delay)
             self.page.wait_for_timeout(150)
+            try:
+                cur_v = (loc.input_value() or "").strip()
+                if not cur_v or (val == "." and cur_v != "."):
+                    self.page.evaluate(
+                        """({ sel, text }) => {
+                            const el = document.querySelector(sel);
+                            if (!el) return;
+                            el.focus();
+                            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                            if (setter) setter.call(el, text);
+                            else el.value = text;
+                            el.dispatchEvent(new Event('input', { bubbles: true }));
+                            el.dispatchEvent(new Event('change', { bubbles: true }));
+                        }""",
+                        {"sel": selector.replace(":visible", ""), "text": val},
+                    )
+            except Exception:
+                pass
             self.page.keyboard.press("Tab")
             return True
         except Exception as e:
@@ -679,12 +700,35 @@ class GosuslugiRegistrationRobot:
                 and not filled_flags.get("personal_info")
             ):
                 logger.info(f"Filling personal info for {full_name}...")
-                self.fill_input_by_selector("#fi4_lastname_latin:visible", str(row.get("Фамилия(lat)") or ""))
-                self.fill_input_by_selector("#fi6_firstname_latin:visible", str(row.get("Имя(lat)") or ""))
-                self.fill_input_by_selector("#fi8_middlename_latin:visible", str(row.get("Отчество(lat)") or ""))
-                self.fill_input_by_selector("#si13_lastNameRu:visible", fam)
-                self.fill_input_by_selector("#si13_firstNameRu:visible", imya)
-                self.fill_input_by_selector("#si13_secondNameRu:visible", otch or "Нет")
+                empty_placeholders = ("нет", "-", "—", "не заполнено", "none", "null", ".")
+                fam_clean = "." if (not fam or fam.lower() in empty_placeholders) else fam
+                imya_clean = "." if (not imya or imya.lower() in empty_placeholders) else imya
+                otch_clean = "" if (not otch or otch.lower() in empty_placeholders) else otch
+                lat_fam = str(row.get("Фамилия(lat)") or "").strip()
+                lat_imya = str(row.get("Имя(lat)") or "").strip()
+                lat_otch = str(row.get("Отчество(lat)") or "").strip()
+                if lat_otch.lower() in empty_placeholders:
+                    lat_otch = ""
+                if lat_fam:
+                    self.fill_input_by_selector("#fi4_lastname_latin:visible", lat_fam)
+                if lat_imya:
+                    self.fill_input_by_selector("#fi6_firstname_latin:visible", lat_imya)
+                if lat_otch:
+                    self.fill_input_by_selector("#fi8_middlename_latin:visible", lat_otch)
+                self.fill_input_by_selector("#si13_lastNameRu:visible", fam_clean)
+                self.fill_input_by_selector("#si13_firstNameRu:visible", imya_clean)
+                if otch_clean:
+                    self.fill_input_by_selector("#si13_secondNameRu:visible", otch_clean)
+                else:
+                    try:
+                        sec_loc = self.page.locator("#si13_secondNameRu:visible").first
+                        if sec_loc.count() > 0 and (sec_loc.input_value() or "").strip():
+                            sec_loc.click(timeout=1500)
+                            self.page.keyboard.press("Control+A")
+                            self.page.keyboard.press("Backspace")
+                            self.page.keyboard.press("Tab")
+                    except Exception:
+                        pass
                 dob = str(row.get("ДатаРождения") or "").strip()
                 if dob:
                     self.fill_input_by_selector("lib-date-picker input:visible, input[placeholder*='__']:visible", dob)

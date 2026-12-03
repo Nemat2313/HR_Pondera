@@ -49,13 +49,13 @@ PAUSE_SIGNAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rp
 DEFAULT_CONFIG = {
     "FORM_URL": "https://www.gosuslugi.ru/600585/1/form",
     "TYPE_COMPANY": "Юридическое лицо",
-    "OKVED_TEXT": "Производство прочих строительно-монтажных работ",
-    "OKVED_CODE": "43.29",
-    "PATENT_REGION": "Тюменская",
-    "PATENT_REGION_FULL": "Тюменская область",
-    "WORK_ADDRESS": "626150, обл. Тюменская, г. Тобольск, тер. Восточный промышленный район, кв-л. 5-й",
-    "WORK_POSTAL_CODE": "626150",
-    "UFMS_DEPARTMENT": "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ",
+    "OKVED_TEXT": "Строительство жилых и нежилых зданий",
+    "OKVED_CODE": "41.20",
+    "PATENT_REGION": "Ленинградская",
+    "PATENT_REGION_FULL": "Ленинградская область",
+    "WORK_ADDRESS": "188471, обл. Ленинградская, р-н. Кингисеппский, п. Усть-Луга",
+    "WORK_POSTAL_CODE": "188471",
+    "UFMS_DEPARTMENT": "",
     "DEFAULT_EXCEL_PATH": r"C:\Users\nemat\Downloads\GosUsluga_ увольнения.xlsx",
     "CDP_PORT": 9222,
     "TIMEOUT_MS": 120000,
@@ -93,22 +93,91 @@ class GosuslugiDismissalBot:
         self.current_row: Dict[str, Any] = {}
         self.notification_type = "hiring" if str(notification_type or "").lower() == "hiring" else "dismissal"
         self.cfg = {**DEFAULT_CONFIG, **(config or {})}
-        # Auto-normalize legacy Powerise 42.99 OKVED overrides to Pondera's 43.29 OKVED
-        raw_code = str(self.cfg.get("OKVED_CODE") or "").strip()
-        raw_text = str(self.cfg.get("OKVED_TEXT") or "").strip()
-        if not raw_code or raw_code == "42.99":
-            self.cfg["OKVED_CODE"] = "43.29"
-        if not raw_text or "Строительство прочих инженерных" in raw_text:
-            self.cfg["OKVED_TEXT"] = "Производство прочих строительно-монтажных работ"
+        # Respect company-specific OKVED, Work Address, and UFMS_DEPARTMENT from Powerise config.
+        # Empty UFMS_DEPARTMENT means auto-mode: keep Gosuslugi's default regional MVD by work address.
+        self.cfg["OKVED_CODE"] = str(self.cfg.get("OKVED_CODE") or DEFAULT_CONFIG["OKVED_CODE"]).strip()
+        self.cfg["OKVED_TEXT"] = str(self.cfg.get("OKVED_TEXT") or DEFAULT_CONFIG["OKVED_TEXT"]).strip()
+        self.cfg["WORK_ADDRESS"] = str(self.cfg.get("WORK_ADDRESS") or DEFAULT_CONFIG["WORK_ADDRESS"]).strip()
+        self.cfg["WORK_POSTAL_CODE"] = str(self.cfg.get("WORK_POSTAL_CODE") or "").strip()
+        self.cfg["UFMS_DEPARTMENT"] = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip()
 
-        # Auto-normalize legacy Ust-Luga / Kingisepp overrides to Pondera's VKS work address & Moscow MVD ('МОСКВЕ')
-        raw_addr = str(self.cfg.get("WORK_ADDRESS") or "").strip()
-        if not raw_addr or "188471" in raw_addr or "Усть-Луга" in raw_addr or "Кингисепп" in raw_addr:
-            self.cfg["WORK_ADDRESS"] = "626150, обл. Тюменская, г. Тобольск, тер. Восточный промышленный район, кв-л. 5-й"
+    def wait_for_page_stable(
+        self,
+        expected_selectors: str = "",
+        gone_selectors: str = "",
+        step_label: str = "Page",
+        timeout_sec: int = 45,
+        settle_ms: int = 350,
+    ) -> bool:
+        """
+        Waits until Gosuslugi finishes rendering the target step:
+        - No visible loaders/spinners ('button.loader', 'lib-spinner', 'Это может занять несколько секунд')
+        - Any previous-step selectors (`gone_selectors`) have disappeared
+        - At least one target selector (`expected_selectors`) is visible and interactive (width > 10, height > 10)
+        Then pauses briefly (`settle_ms`) so Angular binds inputs before the robot types.
+        """
+        ticks = max(4, int(timeout_sec * 4))
+        for tick in range(ticks):
+            if os.path.exists(PAUSE_SIGNAL_FILE):
+                self.wait_if_paused_or_logged_out()
+            self.check_and_handle_error_modal()
+            try:
+                ready = bool(
+                    self.page.evaluate(
+                        """({ expSel, goneSel }) => {
+                            const vis = (el) => {
+                                if (!el) return false;
+                                const r = el.getBoundingClientRect();
+                                if (r.width <= 5 || r.height <= 5) return false;
+                                const st = window.getComputedStyle(el);
+                                return st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05;
+                            };
+                            // 1) Wait while any loader/spinner or wait banner is visible
+                            const loaders = document.querySelectorAll('button.loader, lib-spinner, .epgu-loader, .loader-overlay');
+                            for (const l of loaders) {
+                                if (vis(l)) return false;
+                            }
+                            const bodyTxt = (document.body && document.body.innerText) || '';
+                            if (bodyTxt.includes('Это может занять несколько секунд')) return false;
 
-        raw_ufms = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip()
-        if not raw_ufms or "Кингисепп" in raw_ufms or "Ленинград" in raw_ufms or "ТЮМЕН" in raw_ufms.upper():
-            self.cfg["UFMS_DEPARTMENT"] = "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ"
+                            // 2) Wait until previous step elements are gone
+                            if (goneSel) {
+                                const goneEls = document.querySelectorAll(goneSel);
+                                for (const g of goneEls) {
+                                    if (vis(g)) return false;
+                                }
+                            }
+
+                            // 3) Wait until at least one expected element is visible and non-disabled
+                            if (expSel) {
+                                const expEls = document.querySelectorAll(expSel);
+                                let found = false;
+                                for (const e of expEls) {
+                                    if (vis(e)) {
+                                        const r = e.getBoundingClientRect();
+                                        if (r.width > 10 && r.height > 10) {
+                                            found = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!found) return false;
+                            }
+                            return true;
+                        }""",
+                        {"expSel": expected_selectors, "goneSel": gone_selectors},
+                    )
+                )
+                if ready:
+                    if settle_ms > 0:
+                        self.page.wait_for_timeout(settle_ms)
+                    return True
+            except Exception:
+                pass
+            if tick > 0 and tick % 40 == 0:
+                logger.info(f"{step_label}: Ожидание полной загрузки страницы... ({int(tick * 0.25)} сек)")
+            self.page.wait_for_timeout(250)
+        return False
 
     def enable_background_focus_emulation(self):
         """Ensures Chrome CDP tab processes focus/input/dropdown events even when behind another window or over AnyDesk."""
@@ -450,12 +519,15 @@ class GosuslugiDismissalBot:
         match_keywords: List[str],
         step_label: str = "Lookup",
         click_continue_after: bool = True,
+        max_attempts: int = 6,
+        progressive_prefix_words: int = 0,
     ) -> bool:
         """
         Battle-tested Gosuslugi lookup selection (ported directly from VKS Step 12 MVD selector):
         1) Focuses & clicks the lookup input via JS + physical mouse coordinates
-        2) Types `type_text` AND sets it via HTMLInputElement.prototype native setter + InputEvent('input')
-           so Angular's dropdown filter always fires even when Chrome is in the background or over AnyDesk
+        2) Types `type_text` (or its short first N words when `progressive_prefix_words > 0` for fast dropdown match,
+           appending the remainder only if the dropdown didn't match after ~3s!) AND sets it via
+           HTMLInputElement.prototype native setter + InputEvent('input') so Angular's dropdown filter always fires
         3) Polls every 250ms via non-blocking page.evaluate to find the tightest visible option element
            (80 <= width, 16 <= height <= 180 — never matching outer wrapper <div>s!)
         4) Dispatches pointerdown/mousedown/mouseup/click AND clicks physical (x, y) coordinates with page.mouse
@@ -463,8 +535,13 @@ class GosuslugiDismissalBot:
         """
         self.enable_background_focus_emulation()
         keywords_up = [str(k).strip().upper() for k in match_keywords if str(k).strip()]
+        full_text = str(type_text or "").strip()
+        words = full_text.split()
+        use_progressive = progressive_prefix_words > 0 and len(words) > progressive_prefix_words and len(full_text) > 28
+        prefix_text = " ".join(words[:progressive_prefix_words]) if use_progressive else full_text
+        remainder_text = (" " + " ".join(words[progressive_prefix_words:])) if use_progressive else ""
 
-        for attempt in range(1, 7):
+        for attempt in range(1, max_attempts + 1):
             self.check_and_handle_error_modal()
 
             # Verify the target input actually exists on the current screen before doing anything
@@ -511,8 +588,10 @@ class GosuslugiDismissalBot:
                     self.page.wait_for_timeout(1500)
                 return True
 
+            active_text = prefix_text if (use_progressive and attempt <= 2) else full_text
+            pending_remainder = remainder_text if (use_progressive and attempt <= 2) else ""
             logger.info(
-                f"{step_label} (Попытка {attempt}/6): Вводим «{type_text}» для выбора из выпадающего списка..."
+                f"{step_label} (Попытка {attempt}/{max_attempts}): Вводим «{active_text}» для выбора из выпадающего списка..."
             )
             try:
                 inp_coords = self.page.evaluate(
@@ -537,12 +616,12 @@ class GosuslugiDismissalBot:
                     return False
 
                 self.page.mouse.click(float(inp_coords["x"]), float(inp_coords["y"]))
-                self.page.wait_for_timeout(200)
+                self.page.wait_for_timeout(160)
                 self.page.keyboard.press("Control+A")
                 self.page.keyboard.press("Backspace")
+                self.page.wait_for_timeout(100)
+                self.page.keyboard.type(active_text, delay=28 if use_progressive else 45)
                 self.page.wait_for_timeout(120)
-                self.page.keyboard.type(type_text, delay=55)
-                self.page.wait_for_timeout(150)
 
                 # Background-window guarantee: set value via native HTMLInputElement prototype setter & dispatch InputEvent
                 self.page.evaluate(
@@ -577,15 +656,45 @@ class GosuslugiDismissalBot:
                             inp.dispatchEvent(new KeyboardEvent('keyup', { key: lastCh, bubbles: true, cancelable: true }));
                         }
                     }""",
-                    {"sel": input_selector, "word": type_text},
+                    {"sel": input_selector, "word": active_text},
                 )
             except Exception as e:
                 logger.warning(f"{step_label} input typing note: {e}")
 
             # Poll every 250ms (up to 60 ticks = 15s) using non-blocking page.evaluate
+            remainder_typed = False
             for tick in range(60):
                 self.check_and_handle_error_modal()
                 self.page.wait_for_timeout(250)
+
+                # Progressive fallback: if short prefix didn't trigger a match within 3s, type the rest!
+                if pending_remainder and not remainder_typed and tick == 12:
+                    remainder_typed = True
+                    logger.info(
+                        f"{step_label}: Список по короткому запросу «{active_text}» не найден — дописываем остаток текста..."
+                    )
+                    try:
+                        self.page.evaluate(
+                            """({ sel, fullWord }) => {
+                                const inp = document.querySelector(sel);
+                                if (!inp) return;
+                                inp.focus();
+                                const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                                if (nativeSetter) nativeSetter.call(inp, fullWord);
+                                else inp.value = fullWord;
+                                const lastCh = fullWord.slice(-1) || ' ';
+                                try {
+                                    inp.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: fullWord, inputType: 'insertText' }));
+                                } catch (e) {
+                                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                                }
+                                inp.dispatchEvent(new KeyboardEvent('keyup', { key: lastCh, bubbles: true, cancelable: true }));
+                                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                            }""",
+                            {"sel": input_selector, "fullWord": full_text},
+                        )
+                    except Exception:
+                        pass
 
                 # Check if option is already displayed in .displayed.lookup-item
                 try:
@@ -767,49 +876,91 @@ class GosuslugiDismissalBot:
     def ensure_okved_selected(self) -> bool:
         """
         Step 7 ('Укажите вид деятельности по ОКВЭД'):
-        Types 'Производство прочих строительно-монтажных работ' into #dic12 ONLY (never generic lib-lookup)
-        and selects '43.29, Производство прочих строительно-монтажных работ', then clicks 'Продолжить'
-        and waits for Step 8 (#si13_lastNameRu) to appear.
+        Waits for #dic12 to be fully rendered, types the first 3 words of OKVED_TEXT fast so the dropdown
+        appears quickly (falling back to the remaining text or OKVED_CODE only if needed), selects the
+        matching option, clicks 'Продолжить', and waits for Step 8 (#si13_lastNameRu) to fully load.
         """
-        okved_code = str(self.cfg.get("OKVED_CODE") or "43.29").strip()
-        okved_text = str(self.cfg.get("OKVED_TEXT") or "Производство прочих строительно-монтажных работ").strip()
+        okved_code = str(self.cfg.get("OKVED_CODE") or DEFAULT_CONFIG["OKVED_CODE"]).strip()
+        okved_text = str(self.cfg.get("OKVED_TEXT") or DEFAULT_CONFIG["OKVED_TEXT"]).strip()
         logger.info(f"Step 7: Selecting OKVED {okved_code} ({okved_text})...")
+
+        self.wait_for_page_stable(
+            expected_selectors="input#dic12, input[id*='dic12']",
+            step_label=f"Step 7 (ОКВЭД {okved_code})",
+            timeout_sec=30,
+            settle_ms=300,
+        )
+
+        # Build strict match keywords strictly for the configured OKVED (never hardcoded 43.29!)
+        match_kws = [okved_code] if okved_code else []
+        if okved_text:
+            match_kws.append(okved_text)
+            ok_words = okved_text.split()
+            if len(ok_words) >= 3:
+                match_kws.append(" ".join(ok_words[:3]))
 
         ok = self.select_lookup_option_mvd_style(
             input_selector="input#dic12, input[id*='dic12']",
-            type_text=okved_text,
-            match_keywords=[
-                okved_code,
-                "43.29",
-                "ПРОИЗВОДСТВО ПРОЧИХ СТРОИТЕЛЬНО-МОНТАЖНЫХ РАБОТ",
-                "СТРОИТЕЛЬНО-МОНТАЖНЫХ РАБОТ",
-                okved_text,
-            ],
+            type_text=okved_text or okved_code,
+            match_keywords=match_kws,
             step_label=f"Step 7 (ОКВЭД {okved_code})",
             click_continue_after=True,
+            max_attempts=3,
+            progressive_prefix_words=3,
         )
-        # Wait up to 180 seconds for Step 8 (#si13_lastNameRu) to appear after clicking 'Продолжить' on Step 7
+        # Fallback: try searching directly by OKVED code (e.g. '42.21') if text lookup didn't select
+        if not ok and okved_code and okved_code != okved_text:
+            logger.info(f"Step 7: Пробуем поиск ОКВЭД по коду «{okved_code}»...")
+            ok = self.select_lookup_option_mvd_style(
+                input_selector="input#dic12, input[id*='dic12']",
+                type_text=okved_code,
+                match_keywords=match_kws,
+                step_label=f"Step 7 (ОКВЭД код {okved_code})",
+                click_continue_after=True,
+                max_attempts=2,
+            )
+
+        # Wait up to 180 seconds for Step 8 (#si13_lastNameRu) to appear and finish loading
         max_wait_s = max(180, int(self.cfg.get("MAX_SCREEN_WAIT_SEC") or 180))
         for _w in range(max_wait_s * 2):
             if os.path.exists(PAUSE_SIGNAL_FILE):
                 self.wait_if_paused_or_logged_out()
             self.check_and_handle_error_modal()
             if self.page.locator("#si13_lastNameRu:visible, input[name*='lastNameRu']:visible").count() > 0:
+                self.wait_for_page_stable(
+                    expected_selectors="#si13_lastNameRu, input[name*='lastNameRu']",
+                    gone_selectors="input#dic12",
+                    step_label="Step 8 (ФИО)",
+                    timeout_sec=15,
+                    settle_ms=350,
+                )
                 break
+            # If Gosuslugi retry modal kicked back to Drafts Modal ('Выберите черновик' / 'Создать заявление'), stop waiting instead of hanging 180s
+            if self.page.locator("button:has-text('Создать заявление'):visible, .draft-list .draft:visible").count() > 0:
+                raise RuntimeError("Ошибка [Шаг 7->8]: Госуслуги сбросили форму в список черновиков после «Попробовать ещё раз».")
             if _w > 0 and _w % 20 == 0:
                 logger.info(f"Step 7->8: Ожидание перехода к данным сотрудника... ({int(_w * 0.5)} сек / до {max_wait_s} сек)")
             self.page.wait_for_timeout(500)
         return ok
 
-    def sanitize_cyrillic_field(self, value: str, fallback: str = "", allow_digits: bool = False) -> str:
+    def sanitize_cyrillic_field(
+        self,
+        value: str,
+        fallback: str = "",
+        allow_digits: bool = False,
+        allow_dot_placeholder: bool = False,
+    ) -> str:
         """
         Ensures a string contains ONLY Russian Cyrillic letters, spaces, and hyphens (plus digits if allow_digits=True).
+        When `allow_dot_placeholder=True`, preserves a single '.' placeholder (used for Indian workers with no surname).
         Replaces common Latin lookalikes (A, B, C, E, H, K, M, O, P, T, X, Y, I) with Cyrillic equivalents
         so Gosuslugi never complains 'Поле может содержать только русские буквы'.
         """
         s = str(value or "").strip()
         if not s:
             return fallback
+        if allow_dot_placeholder and s == ".":
+            return "."
         latin_to_cyr = str.maketrans({
             "A": "А", "B": "В", "C": "С", "E": "Е", "H": "Н", "K": "К",
             "M": "М", "O": "О", "P": "Р", "T": "Т", "X": "Х", "Y": "У",
@@ -868,8 +1019,31 @@ class GosuslugiDismissalBot:
                 self.page.wait_for_timeout(80)
                 self.page.keyboard.press("Control+A")
                 self.page.keyboard.press("Backspace")
-                self.page.keyboard.type(val, delay=delay)
+                if val == ".":
+                    # insert_text inserts literal '.' regardless of OS keyboard layout (avoids RU 'ю' mapping)
+                    self.page.keyboard.insert_text(".")
+                else:
+                    self.page.keyboard.type(val, delay=delay)
                 self.page.wait_for_timeout(120)
+                # Verify input actually received value (background-window / layout fallback)
+                try:
+                    cur_v = (inp.input_value() or "").strip()
+                    if not cur_v or (val == "." and cur_v != "."):
+                        self.page.evaluate(
+                            """({ sel, text }) => {
+                                const el = document.querySelector(sel);
+                                if (!el) return;
+                                el.focus();
+                                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                                if (setter) setter.call(el, text);
+                                else el.value = text;
+                                el.dispatchEvent(new Event('input', { bubbles: true }));
+                                el.dispatchEvent(new Event('change', { bubbles: true }));
+                            }""",
+                            {"sel": selector.replace(":visible", ""), "text": val},
+                        )
+                except Exception:
+                    pass
                 self.page.keyboard.press("Tab")
                 return
         except Exception as e:
@@ -1468,11 +1642,13 @@ class GosuslugiDismissalBot:
             return False
 
     def _is_step12_continue_ready_js(self) -> bool:
-        """Non-blocking JS check: returns True if the 'Продолжить' button on Step 12/14 is visible, enabled, and NOT on an unselected/non-Moscow MVD screen."""
+        """Non-blocking JS check: returns True if 'Продолжить' on Step 12/14 is visible, enabled, and matches the configured MVD mode (auto or custom)."""
         try:
+            cfg_ufms = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip().upper()
+            is_moscow_cfg = bool(cfg_ufms and "МОСКВ" in cfg_ufms)
             return bool(
                 self.page.evaluate(
-                    """() => {
+                    """({ cfgUfms, isMoscowCfg }) => {
                         const vis = (el) => {
                             if (!el) return false;
                             const r = el.getBoundingClientRect();
@@ -1484,10 +1660,16 @@ class GosuslugiDismissalBot:
                         const disp = document.querySelector('lib-lookup .displayed.lookup-item, .displayed.lookup-item');
                         const izmBtn = Array.from(document.querySelectorAll("lib-button[data-button-type='skipstep'] button, button"))
                             .find(b => vis(b) && (b.innerText || '').trim().includes('Изменить'));
-                        if (vis(dic18) || vis(disp) || izmBtn) {
+                        // Only require a specific MVD match when UFMS_DEPARTMENT is explicitly configured;
+                        // when empty (auto mode), keep Gosuslugi's auto-selected regional MVD!
+                        if (cfgUfms && (vis(dic18) || vis(disp) || izmBtn)) {
                             const valUp = ((dic18 ? dic18.value : '') || (disp ? disp.innerText : '') || '').trim().toUpperCase();
-                            const isExactVks = valUp.includes('ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ') && valUp.includes('МОСКВ') && !valUp.includes('РАЙОН');
-                            if (!isExactVks) return false;
+                            if (isMoscowCfg) {
+                                const isExactVks = valUp.includes('ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ') && valUp.includes('МОСКВ') && !valUp.includes('РАЙОН');
+                                if (!isExactVks) return false;
+                            } else if (!valUp || (!valUp.includes(cfgUfms) && !cfgUfms.includes(valUp))) {
+                                return false;
+                            }
                         }
 
                         const btns = Array.from(document.querySelectorAll(
@@ -1509,7 +1691,8 @@ class GosuslugiDismissalBot:
                             (cont.className || '').includes('disabled') ||
                             (libWrap && ((libWrap.className || '').includes('disabled') || libWrap.getAttribute('disabled') !== null));
                         return !isDisabled;
-                    }"""
+                    }""",
+                    {"cfgUfms": cfg_ufms, "isMoscowCfg": is_moscow_cfg},
                 )
             )
         except Exception:
@@ -1557,30 +1740,40 @@ class GosuslugiDismissalBot:
 
     def ensure_moscow_mvd_department(self, target_dept_override: str = "") -> bool:
         """
-        Ensures that on Step 12 ('Подразделение МВД, куда отправится уведомление' /
-        'Выберите подразделение МВД, куда отправится уведомление'), the robot selects the target MVD
-        department for the current employee (or global default UFMS_DEPARTMENT).
-        When the target is Moscow ('МОСКВ'), uses the proven 'МОСКВЕ' lookup for
-        'ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ'.
-        When a custom regional MVD is specified for the employee, selects that regional MVD.
+        Handles Step 12 ('Подразделение МВД, куда отправится уведомление' /
+        'Выберите подразделение МВД, куда отправится уведомление'):
+        - When UFMS_DEPARTMENT (and row override) is EMPTY (default auto mode):
+          Keeps whatever regional MVD Gosuslugi pre-selected based on the work address
+          (e.g., Leningradskaya oblast) WITHOUT clicking 'Изменить', and clicks 'Продолжить'.
+        - When a custom MVD department is configured in Powerise settings (non-empty):
+          If the pre-selected MVD does not match, clicks 'Изменить' and selects the configured department.
         """
         if self._click_step13_confirm_js():
             return True
         if self._has_advanced_past_step12_js():
             return False
 
-        raw_target = str(
-            target_dept_override
-            or self.cfg.get("UFMS_DEPARTMENT")
-            or "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ"
-        ).strip()
-        is_moscow_target = "МОСКВ" in raw_target.upper()
+        raw_target = str(target_dept_override or self.cfg.get("UFMS_DEPARTMENT") or "").strip()
+        auto_mode = not bool(raw_target)
+        is_moscow_target = (not auto_mode) and ("МОСКВ" in raw_target.upper())
         target_dept = (
             "ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ"
-            if is_moscow_target
+            if (is_moscow_target and len(raw_target) < 20)
             else raw_target
         )
-        search_word = "МОСКВЕ" if is_moscow_target else raw_target
+        search_word = "МОСКВЕ" if (is_moscow_target and "ВНЕШНЕЙ ТРУДОВОЙ" in target_dept.upper()) else target_dept
+
+        # Hard guard: NEVER type MVD department on Contract / OKVED / Passport / Patent screens!
+        if not self._is_on_step12_mvd_screen_js():
+            logger.warning("Step 12: Not on MVD department screen -> skipping MVD input to avoid typing into wrong field.")
+            return False
+
+        self.wait_for_page_stable(
+            expected_selectors="input#dic18, input#dic18_byHand, lib-lookup .displayed.lookup-item, lib-lookup input.search-input, button",
+            step_label="Step 12 (Подразделение МВД)",
+            timeout_sec=20,
+            settle_ms=300,
+        )
 
         state = {}
         try:
@@ -1615,8 +1808,16 @@ class GosuslugiDismissalBot:
         # Case A: Pre-selected MVD screen ('Подразделение МВД, куда отправится уведомление') with #dic18 & 'Изменить' button
         if state.get("hasReadonly") or state.get("hasIzmenit"):
             cur_dept = str(state.get("readonlyVal") or "").strip()
+            if auto_mode:
+                logger.info(
+                    f"Step 12: Авто-режим МВД (настройка пустая) -> оставляем подразделение Госуслуг по адресу работы ('{cur_dept or 'по умолчанию'}') и нажимаем 'Продолжить'..."
+                )
+                self._click_step12_continue_js()
+                self.page.wait_for_timeout(1500)
+                return True
+
             cur_dept_up = cur_dept.upper()
-            if is_moscow_target:
+            if is_moscow_target and "ВНЕШНЕЙ ТРУДОВОЙ" in target_dept.upper():
                 is_matching_dept = (
                     "ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ" in cur_dept_up
                     and "МОСКВ" in cur_dept_up
@@ -1654,7 +1855,7 @@ class GosuslugiDismissalBot:
                             self.page.mouse.click(float(izm_box["x"]), float(izm_box["y"]))
                     except Exception:
                         pass
-                    for _ in range(10):
+                    for _ in range(12):
                         self.page.wait_for_timeout(250)
                         try:
                             if self.page.evaluate("() => { const el = document.querySelector('input#dic18_byHand, lib-lookup input.search-input'); return !!(el && el.getBoundingClientRect().width > 20); }"):
@@ -1674,6 +1875,24 @@ class GosuslugiDismissalBot:
 
         # Case B: Manual MVD lookup screen ('Выберите подразделение МВД, куда отправится уведомление') with #dic18_byHand
         if state.get("hasByHand") or state.get("hasMvdHeading"):
+            if auto_mode:
+                fallback_reg = str(self.cfg.get("PATENT_REGION_FULL") or self.cfg.get("PATENT_REGION") or "").strip()
+                if fallback_reg:
+                    logger.info(f"Step 12 (Авто-режим, ручной поиск): Выбираем МВД по региону «{fallback_reg}»...")
+                    ok_auto = self.select_lookup_option_mvd_style(
+                        input_selector="input#dic18_byHand, lib-lookup input.search-input",
+                        type_text=fallback_reg,
+                        match_keywords=[fallback_reg, str(self.cfg.get("PATENT_REGION") or "").strip()],
+                        step_label=f"Step 12 (Авто МВД: {fallback_reg})",
+                        click_continue_after=True,
+                        progressive_prefix_words=3,
+                    )
+                    if ok_auto:
+                        self.page.wait_for_timeout(1200)
+                        self.check_and_stop_if_insufficient_permissions()
+                        return True
+                return False
+
             if not is_moscow_target:
                 ok_custom = self.select_lookup_option_mvd_style(
                     input_selector="input#dic18_byHand, lib-lookup input.search-input",
@@ -1681,6 +1900,7 @@ class GosuslugiDismissalBot:
                     match_keywords=[target_dept, search_word],
                     step_label=f"Step 12 (Подразделение МВД: {target_dept})",
                     click_continue_after=True,
+                    progressive_prefix_words=4,
                 )
                 if ok_custom:
                     self.page.wait_for_timeout(1200)
@@ -1974,12 +2194,14 @@ class GosuslugiDismissalBot:
     def complete_mvd_and_submit_flow(self, target_dept_override: str = "") -> bool:
         """
         State-machine loop for Steps 12 -> 13 -> 14 -> 15:
-        Advances through 'Подразделение МВД' (selecting employee's ПодразделениеМВД or default Moscow ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ via 'МОСКВЕ'),
+        Advances through 'Подразделение МВД' (auto-keeping Gosuslugi's regional MVD when UFMS_DEPARTMENT is empty,
+        or clicking 'Изменить' to select the configured custom MVD when non-empty),
         'Подтвердить' consent modal, 'Согласие на обработку ПДн',
         and clicks 'Отправить' until 'Уведомление отправлено' / 'Заявление отправлено' is reached.
         """
-        eff_dept = str(target_dept_override or self.cfg.get("UFMS_DEPARTMENT") or "МОСКВЕ").strip()
-        logger.info(f"Steps 12-15: Advancing through MVD division ('{eff_dept}'), consents, and final 'Отправить' screen...")
+        eff_dept = str(target_dept_override or self.cfg.get("UFMS_DEPARTMENT") or "").strip()
+        dept_label = eff_dept if eff_dept else "АВТО (по адресу работы)"
+        logger.info(f"Steps 12-15: Advancing through MVD division ('{dept_label}'), consents, and final 'Отправить' screen...")
         for _tick in range(65):
             self.check_and_handle_error_modal()
             self.wait_if_paused_or_logged_out()
@@ -2188,7 +2410,7 @@ class GosuslugiDismissalBot:
             sicil = re.sub(r'[\\/*?:"<>|]', "", str(row.get("Sicil") or row.get("Код") or "").strip())
             last_n = str(row.get("Фамилия", "")).strip()
             first_n = str(row.get("Имя", "")).strip()
-            worker_label = f"{last_n} {first_n}".strip() if last_n.lower() not in ["нет", ""] else first_n
+            worker_label = f"{last_n} {first_n}".strip() if last_n.lower() not in ["нет", "", ".", "-"] else first_n
             worker_label = re.sub(r'[\\/*?:"<>|]', "_", worker_label)
 
             is_hiring = self.notification_type == "hiring"
@@ -2284,6 +2506,24 @@ class GosuslugiDismissalBot:
         full_name = f"{row.get('Фамилия', '')} {row.get('Имя', '')} {row.get('Отчество', '')}".strip()
         start_prefix = "Starting Gosuslugi Hiring for:" if is_hiring else "Starting Gosuslugi Dismissal for:"
         logger.info(f"=== {start_prefix} {full_name} (Код: {row.get('Код', '')}, Док: {doc_type}) ===")
+
+        # Strict pre-validation BEFORE opening Gosuslugi so we never waste time or create broken drafts
+        if doc_type != "NO_DOC":
+            raw_ser = str(row.get("Серия", "")).replace(".0", "").strip()
+            raw_num = re.sub(r"\D+", "", str(row.get("Номер", "")).replace(".0", "").strip())
+            raw_b_ser = str(row.get("СерийныйНомер1", "")).strip()
+            raw_b_num = re.sub(r"\D+", "", str(row.get("СерийныйНомер2", "")).replace(".0", "").strip())
+            if raw_b_ser and raw_b_num.startswith(raw_b_ser):
+                raw_b_num = raw_b_num[len(raw_b_ser):].strip()
+            if not raw_ser or not raw_num or len(raw_b_ser) < 2 or not re.match(r"^\d{7}$", raw_b_num):
+                doc_label = "Патент" if doc_type == "PATENT" else "РНР"
+                err_doc_msg = (
+                    f"Ошибка [Шаг 10: {doc_label}]: Не заполнены обязательные данные документа "
+                    f"(Серия: «{raw_ser or 'пусто'}», Номер: «{raw_num or 'пусто'}», "
+                    f"Бланк: «{raw_b_ser or 'пусто'} {raw_b_num or 'пусто'}»)"
+                )
+                logger.error(err_doc_msg)
+                raise RuntimeError(err_doc_msg)
 
         logger.info("Step 1: Navigating to Gosuslugi Service 600585/1...")
         try:
@@ -2705,18 +2945,46 @@ class GosuslugiDismissalBot:
             self.page.wait_for_timeout(500)
 
         # Step 8: Fill Employee Personal Details
-        logger.info(f"Step 8: Filling Personal Info for {row.get('Фамилия')}...")
+        logger.info(f"Step 8: Filling Personal Info for {row.get('Фамилия') or row.get('Имя')}...")
         self.check_and_handle_error_modal()
+        self.wait_for_page_stable(
+            expected_selectors="#si13_lastNameRu, input[name*='lastNameRu']",
+            gone_selectors="input#dic12",
+            step_label="Step 8 (ФИО)",
+            timeout_sec=max_wait_sec,
+            settle_ms=350,
+        )
         last_name_input.wait_for(state="visible", timeout=max_wait_sec * 1000)
 
-        fam_clean = self.sanitize_cyrillic_field(str(row.get("Фамилия", "")))
-        imya_clean = self.sanitize_cyrillic_field(str(row.get("Имя", "")))
+        # For workers genuinely without a surname or first name (e.g., Indian citizens), Gosuslugi requires '.' so 'Продолжить' activates
+        empty_placeholders = ("нет", "-", "—", "не заполнено", "none", "null", ".")
+        fam_raw = str(row.get("Фамилия") or "").strip()
+        if not fam_raw or fam_raw.lower() in empty_placeholders:
+            fam_clean = "."
+            logger.info("Step 8: Фамилия отсутствует -> подставляем «.» (точка), чтобы кнопка «Продолжить» активировалась.")
+        else:
+            fam_clean = self.sanitize_cyrillic_field(fam_raw, fallback=".", allow_dot_placeholder=True)
+            if not fam_clean or fam_clean.lower() in empty_placeholders:
+                fam_clean = "."
+
+        imya_raw = str(row.get("Имя") or "").strip()
+        if not imya_raw or imya_raw.lower() in empty_placeholders:
+            imya_clean = "."
+            logger.info("Step 8: Имя отсутствует -> подставляем «.» (точка), чтобы кнопка «Продолжить» активировалась.")
+        else:
+            imya_clean = self.sanitize_cyrillic_field(imya_raw, fallback=".", allow_dot_placeholder=True)
+            if not imya_clean or imya_clean.lower() in empty_placeholders:
+                imya_clean = "."
+
+        # Patronymic ('Отчество (При наличии)') must remain BLANK when absent (never type 'Нет'!)
         otch_raw = str(row.get("Отчество") or "").strip()
-        otch_clean = (
-            "Нет"
-            if (not otch_raw or otch_raw.lower() in ("нет", "-", "не заполнено", "none"))
-            else self.sanitize_cyrillic_field(otch_raw, "Нет")
-        )
+        if not otch_raw or otch_raw.lower() in empty_placeholders:
+            otch_clean = ""
+            logger.info("Step 8: Отчество отсутствует -> оставляем поле пустым (без «Нет»).")
+        else:
+            otch_clean = self.sanitize_cyrillic_field(otch_raw, "")
+            if otch_clean.lower() in empty_placeholders:
+                otch_clean = ""
 
         self.type_masked_input(
             "#si13_lastNameRu:visible, input[name*='lastNameRu']:visible, input[id*='lastNameRu']:visible",
@@ -2726,10 +2994,24 @@ class GosuslugiDismissalBot:
             "#si13_firstNameRu:visible, input[name*='firstNameRu']:visible, input[id*='firstNameRu']:visible",
             imya_clean,
         )
-        self.type_masked_input(
-            "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible",
-            otch_clean,
-        )
+        if otch_clean:
+            self.type_masked_input(
+                "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible",
+                otch_clean,
+            )
+        else:
+            # Ensure Отчество field stays completely empty even if browser/draft pre-filled something
+            try:
+                sec_loc = self.page.locator(
+                    "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible"
+                ).first
+                if sec_loc.count() > 0 and (sec_loc.input_value() or "").strip():
+                    sec_loc.click(timeout=1500)
+                    self.page.keyboard.press("Control+A")
+                    self.page.keyboard.press("Backspace")
+                    self.page.keyboard.press("Tab")
+            except Exception:
+                pass
 
         # Birth date (uses di13_birth / lib-date-picker input / label 'Дата рождения')
         bdate_str = str(row.get("ДатаРождения", "")).strip()
@@ -2770,10 +3052,17 @@ class GosuslugiDismissalBot:
                 pass
         self.page.wait_for_timeout(500)
 
-        # Click 'Продолжить' and ensure transition to Step 9
-        for _ in range(3):
+        # Click 'Продолжить' and ensure clean transition to Step 9 (wait for page stable & Step 8 gone)
+        for _ in range(4):
             self._click_continue_js_and_mouse()
-            self.page.wait_for_timeout(1200)
+            if self.wait_for_page_stable(
+                expected_selectors="#number, input[name*='number'], #si14_issuedBy_125, input[name*='issuedBy']",
+                gone_selectors="#si13_lastNameRu, input[name*='lastNameRu']",
+                step_label="Step 8->9 (Паспорт)",
+                timeout_sec=12,
+                settle_ms=350,
+            ):
+                break
             self.check_and_handle_error_modal()
             if self.page.locator("#si13_lastNameRu:visible, input[name*='lastNameRu']:visible").count() == 0:
                 break
@@ -2781,6 +3070,13 @@ class GosuslugiDismissalBot:
         # Step 9: Passport Details
         logger.info(f"Step 9: Filling Passport {row.get('СерияПаспорта')} {row.get('НомерПаспорта')}...")
         self.check_and_handle_error_modal()
+        self.wait_for_page_stable(
+            expected_selectors="#number, input[name*='number'], input[id*='number']",
+            gone_selectors="#si13_lastNameRu, input[name*='lastNameRu']",
+            step_label="Step 9 (Паспорт)",
+            timeout_sec=max_wait_sec,
+            settle_ms=350,
+        )
         pass_num = self.page.locator("#number:visible, input[name*='number']:visible, input[id*='number']:visible").first
         pass_num.wait_for(state="visible", timeout=max_wait_sec * 1000)
 
@@ -2910,6 +3206,13 @@ class GosuslugiDismissalBot:
 
             if not reached_step11_early:
                 # Patent / RNR Series & Number, Blank Series & Number
+                self.wait_for_page_stable(
+                    expected_selectors="#series, input[name*='series'], input[id*='series']",
+                    gone_selectors="#si14_issuedBy_125, input[id*='issuedBy']",
+                    step_label=f"Step 10 ({doc_type})",
+                    timeout_sec=max_wait_sec,
+                    settle_ms=350,
+                )
                 patent_series_inputs = self.page.locator("#series:visible, input[name*='series']:visible, input[id*='series']:visible").first
                 patent_series_inputs.wait_for(state="visible", timeout=max_wait_sec * 1000)
                 self.type_masked_input(
@@ -2962,7 +3265,37 @@ class GosuslugiDismissalBot:
                     )
 
                 self.page.wait_for_timeout(500)
+                advanced_from_step10 = False
                 for _ in range(5):
+                    # Verify 'Продолжить' is enabled before clicking (never march into Step 11 if Step 10 is incomplete!)
+                    btn_disabled_step10 = bool(
+                        self.page.evaluate(
+                            """() => {
+                                const btns = Array.from(document.querySelectorAll("button")).filter(
+                                    b => (b.innerText || "").includes("Продолжить") && b.getBoundingClientRect().width > 10
+                                );
+                                if (!btns.length) return false;
+                                const b = btns[btns.length - 1];
+                                const wrap = b.closest("lib-button, epgu-cf-ui-button");
+                                const st = window.getComputedStyle(b);
+                                return !!(
+                                    b.disabled ||
+                                    b.getAttribute("disabled") !== null ||
+                                    (b.className || "").includes("disabled") ||
+                                    st.pointerEvents === "none" ||
+                                    (wrap && ((wrap.className || "").includes("disabled") || wrap.getAttribute("disabled") !== null))
+                                );
+                            }"""
+                        )
+                    )
+                    if btn_disabled_step10:
+                        err_step10 = (
+                            f"Ошибка [Шаг 10: {doc_type}]: Кнопка «Продолжить» неактивна — "
+                            f"проверьте серию/номер патента и серию/номер бланка. Переход к Шагу 11 остановлен."
+                        )
+                        logger.error(err_step10)
+                        raise RuntimeError(err_step10)
+
                     self._click_continue_js_and_mouse()
                     for _w in range(15):
                         self.page.wait_for_timeout(300)
@@ -2983,11 +3316,22 @@ class GosuslugiDismissalBot:
                             )
                         )
                         if reached_step11:
+                            advanced_from_step10 = True
                             break
+                    if advanced_from_step10:
+                        break
                     if self.page.locator("#s15_dict_2_seriaBlank:visible, input[name*='numberBlank']:visible").count() == 0:
-                        # If RNR showed an extra intermediate confirmation screen, keep clicking Продолжить until Step 11
                         if self.page.locator("input#dic16:visible, input#si16:visible, input[name='di16_2']:visible, input[name='ri16_type']:visible, h1:has-text('договора'):visible").count() > 0:
+                            advanced_from_step10 = True
                             break
+
+                if not advanced_from_step10 and self.page.locator("#s15_dict_2_seriaBlank:visible, input[name*='numberBlank']:visible, h1:has-text('данные патента'):visible, h1:has-text('разрешения на работу'):visible").count() > 0:
+                    err_stuck10 = (
+                        f"Ошибка [Шаг 10: {doc_type}]: Форма осталась на экране данных патента/РНР после нажатия «Продолжить» — "
+                        f"переход к Шагу 11 (Должность/Дата) отменён."
+                    )
+                    logger.error(err_stuck10)
+                    raise RuntimeError(err_stuck10)
 
         # Step 11: Contract Details ('Укажите сведения о заключении договора' OR 'Укажите информацию о расторжении договора')
         raw_dismiss_date = str(row.get("ДатаУволь", "")).strip()
@@ -3020,6 +3364,13 @@ class GosuslugiDismissalBot:
                 ).count()
                 > 0
             ):
+                self.wait_for_page_stable(
+                    expected_selectors="input#dic16, input#si16, input[name='di16_2'], lib-radio",
+                    gone_selectors="#s15_dict_2_seriaBlank, input[name*='numberBlank']",
+                    step_label="Step 11 (Договор)",
+                    timeout_sec=20,
+                    settle_ms=350,
+                )
                 break
             self.page.wait_for_timeout(500)
 
@@ -3048,44 +3399,94 @@ class GosuslugiDismissalBot:
         self.page.wait_for_timeout(200)
 
         # 11b. Profession ('Профессия')
-        # Check 'Нет подходящей профессии' (input#cb16_) to unlock input#si16 and type the exact position from Excel immediately
+        # Strategy: FIRST search official Gosuslugi profession dictionary (#dic16) for exact/matching profession.
+        # ONLY if not found in the official dictionary, check 'Нет подходящей профессии' (#cb16_ -> 'Да' in PDF)
+        # and type the exact position from Excel into #si16.
+        matched_official_prof = False
         try:
+            # Ensure 'Нет подходящей профессии' is initially unchecked so #dic16 is enabled
             self.page.evaluate(
                 """() => {
                     const cb = document.querySelector("input#cb16_");
                     const libCb = cb ? cb.closest("lib-checkbox") : Array.from(document.querySelectorAll("lib-checkbox")).find(el => (el.innerText || "").includes("Нет подходящей профессии"));
                     if (libCb) {
                         const inp = libCb.querySelector("input[type='checkbox']");
-                        if (!inp || !inp.checked) {
+                        if (inp && inp.checked) {
                             const lbl = libCb.querySelector("label.check") || libCb;
                             lbl.click();
                         }
                     }
                 }"""
             )
-            self.page.wait_for_timeout(300)
+            self.page.wait_for_timeout(200)
         except Exception:
             pass
 
-        if self.page.locator("input#si16:visible, input[name='si16']:visible").count() > 0:
-            self.type_masked_input("input#si16:visible, input[name='si16']:visible", pos_str)
-        else:
-            # Fallback if #si16 didn't appear: use #dic16 lookup
-            ok_prof = self.select_lookup_option_mvd_style(
-                input_selector="input#dic16, input#dic16_prof, input[id*='dic16'], lib-lookup input.search-input",
-                type_text=pos_str,
-                match_keywords=[pos_str, pos_str.split()[0] if pos_str.split() else "Монтажник"],
-                step_label=f"Step 11 (Профессия: {pos_str})",
-                click_continue_after=False,
-            )
-            if not ok_prof:
-                self.select_lookup_option_mvd_style(
-                    input_selector="input#dic16, input#dic16_prof, input[id*='dic16'], lib-lookup input.search-input",
-                    type_text="Монтажник",
-                    match_keywords=["МОНТАЖНИК"],
-                    step_label="Step 11 (Профессия fallback: Монтажник)",
+        if self.page.locator("input#dic16:visible, input#dic16_prof:visible, input[id*='dic16']:visible").count() > 0:
+            try:
+                pos_words = [w for w in re.split(r"\s+", pos_str) if len(w) >= 3]
+                match_kws = [pos_str]
+                if len(pos_words) >= 2:
+                    match_kws.append(" ".join(pos_words[:2]))
+                matched_official_prof = self.select_lookup_option_mvd_style(
+                    input_selector="input#dic16, input#dic16_prof, input[id*='dic16']",
+                    type_text=pos_str,
+                    match_keywords=match_kws,
+                    step_label=f"Step 11 (Профессия по справочнику: {pos_str})",
                     click_continue_after=False,
+                    max_attempts=2,
                 )
+            except Exception as e:
+                logger.debug(f"Step 11 official profession lookup note: {e}")
+
+        # Safety check: clicking the dropdown item can occasionally overlap 'Нет подходящей профессии' right below #dic16.
+        # If official dictionary match succeeded, ensure 'Нет подходящей профессии' is NOT checked!
+        if matched_official_prof:
+            try:
+                was_checked = self.page.evaluate(
+                    """() => {
+                        const cb = document.querySelector("input#cb16_");
+                        const libCb = cb ? cb.closest("lib-checkbox") : Array.from(document.querySelectorAll("lib-checkbox")).find(el => (el.innerText || "").includes("Нет подходящей профессии"));
+                        if (!libCb) return false;
+                        const inp = libCb.querySelector("input[type='checkbox']");
+                        if (inp && inp.checked) {
+                            const lbl = libCb.querySelector("label.check") || libCb;
+                            lbl.click();
+                            return true;
+                        }
+                        return false;
+                    }"""
+                )
+                if was_checked:
+                    logger.info("Step 11: Unchecked accidental 'Нет подходящей профессии' after dictionary match.")
+                    self.page.wait_for_timeout(300)
+            except Exception:
+                pass
+
+        if not matched_official_prof:
+            logger.info(
+                f"Step 11: Профессия «{pos_str}» не найдена в справочнике -> отмечаем «Нет подходящей профессии» и вводим вручную..."
+            )
+            try:
+                self.page.evaluate(
+                    """() => {
+                        const cb = document.querySelector("input#cb16_");
+                        const libCb = cb ? cb.closest("lib-checkbox") : Array.from(document.querySelectorAll("lib-checkbox")).find(el => (el.innerText || "").includes("Нет подходящей профессии"));
+                        if (libCb) {
+                            const inp = libCb.querySelector("input[type='checkbox']");
+                            if (!inp || !inp.checked) {
+                                const lbl = libCb.querySelector("label.check") || libCb;
+                                lbl.click();
+                            }
+                        }
+                    }"""
+                )
+                self.page.wait_for_timeout(300)
+            except Exception:
+                pass
+
+            if self.page.locator("input#si16:visible, input[name='si16']:visible").count() > 0:
+                self.type_masked_input("input#si16:visible, input[name='si16']:visible", pos_str)
 
         # 11c & 11d: Dates & Contract flags (Hiring vs Dismissal)
         if is_hiring:
@@ -3202,11 +3603,26 @@ class GosuslugiDismissalBot:
         raw_work_addr = str(row.get("АдресРаботы") or "").strip()
         work_addr = raw_work_addr if raw_work_addr else self.cfg["WORK_ADDRESS"]
         m_post = re.search(r"\b(\d{6})\b", work_addr)
-        postal_code = m_post.group(1) if m_post else str(self.cfg.get("WORK_POSTAL_CODE") or "626150")
+        postal_code = m_post.group(1) if m_post else str(self.cfg.get("WORK_POSTAL_CODE") or "")
 
         def _fill_work_address_if_visible() -> bool:
             if self.page.locator("epgu-constructor-address-input textarea:visible, lib-dadata-widget textarea:visible, textarea.search-input:visible").count() > 0:
                 self.select_dadata_work_address(work_addr)
+                # Extract real house/building and apartment/office numbers from work_addr if present
+                m_house = re.search(
+                    r"(?:д\.|дом|зд\.|здание|стр\.|строение|соор\.|сооружение|вл\.|владение)\s*([0-9]+[А-Яа-яA-Za-z0-9/\-]*)",
+                    work_addr,
+                    flags=re.IGNORECASE,
+                )
+                m_apt = re.search(
+                    r"(?:кв\.|квартира|оф\.|офис|пом\.|помещ\.|помещение|ком\.|комната|каб\.)\s*([0-9]+[А-Яа-яA-Za-z0-9/\-]*)",
+                    work_addr,
+                    flags=re.IGNORECASE,
+                )
+                parsed_house = m_house.group(1).strip() if m_house else ""
+                parsed_apt = m_apt.group(1).strip() if m_apt else ""
+
+                # Open 'Уточнить адрес' if index/house/apartment fields are collapsed
                 try:
                     if self.page.locator("input#index:visible").count() == 0:
                         clarify_btn = self.page.locator(
@@ -3219,17 +3635,84 @@ class GosuslugiDismissalBot:
                             self.page.wait_for_timeout(700)
                 except Exception:
                     pass
+
                 self.fill_postal_code_strict(postal_code)
-                self.set_address_checkbox("Нет дома", "houseCheckbox", True)
-                self.set_address_checkbox("Нет квартиры", "apartmentCheckbox", True)
+
+                # Smart House handling: keep DaData house or fill real house number; ONLY check 'Нет дома' if address has NO house!
+                house_inp = self.page.locator("input#house:visible, input[formcontrolname='house']:visible, input[name='house']:visible").first
+                cur_house = ""
+                if house_inp.count() > 0:
+                    try:
+                        cur_house = (house_inp.input_value() or "").strip()
+                    except Exception:
+                        cur_house = ""
+                if cur_house:
+                    self.set_address_checkbox("Нет дома", "houseCheckbox", False)
+                elif parsed_house and house_inp.count() > 0:
+                    self.set_address_checkbox("Нет дома", "houseCheckbox", False)
+                    self.type_masked_input("input#house:visible, input[formcontrolname='house']:visible, input[name='house']:visible", parsed_house)
+                else:
+                    self.set_address_checkbox("Нет дома", "houseCheckbox", True)
+
+                # Smart Apartment/Office handling: keep DaData apt or fill real apt/office number; ONLY check 'Нет квартиры' if address has NO apt/office!
+                apt_inp = self.page.locator("input#apartment:visible, input[formcontrolname='apartment']:visible, input[name='apartment']:visible").first
+                cur_apt = ""
+                if apt_inp.count() > 0:
+                    try:
+                        cur_apt = (apt_inp.input_value() or "").strip()
+                    except Exception:
+                        cur_apt = ""
+                if cur_apt:
+                    self.set_address_checkbox("Нет квартиры", "apartmentCheckbox", False)
+                elif parsed_apt and apt_inp.count() > 0:
+                    self.set_address_checkbox("Нет квартиры", "apartmentCheckbox", False)
+                    self.type_masked_input("input#apartment:visible, input[formcontrolname='apartment']:visible, input[name='apartment']:visible", parsed_apt)
+                else:
+                    self.set_address_checkbox("Нет квартиры", "apartmentCheckbox", True)
+
                 return True
             return False
 
         addr_filled = _fill_work_address_if_visible()
 
-        self.page.wait_for_timeout(500)
+        # Before clicking 'Продолжить', verify button is enabled (and if 'Нет подходящей профессии' is checked with empty manual field, fill it)
+        def _is_continue_enabled_js() -> bool:
+            try:
+                return bool(
+                    self.page.evaluate(
+                        """() => {
+                            const btns = Array.from(document.querySelectorAll("button, lib-button button"));
+                            const cont = btns.find(b => {
+                                const r = b.getBoundingClientRect();
+                                const t = (b.innerText || "").trim();
+                                return r.width > 10 && r.height > 10 && (t === "Продолжить" || t === "Далее");
+                            });
+                            if (!cont) return false;
+                            return !cont.disabled && !cont.classList.contains("disabled") && cont.getAttribute("aria-disabled") !== "true";
+                        }"""
+                    )
+                )
+            except Exception:
+                return False
+
+        for _wait_en in range(16):
+            if _is_continue_enabled_js():
+                break
+            # Self-heal: if 'Нет подходящей профессии' is checked but manual input (#si16) is empty, fill pos_str
+            try:
+                if self.page.locator("input#si16:visible, input[name='si16']:visible").count() > 0:
+                    cur_si = (self.page.locator("input#si16:visible, input[name='si16']:visible").first.input_value() or "").strip()
+                    if not cur_si and pos_str:
+                        logger.info(f"Step 11: Filling empty manual profession field (#si16) with «{pos_str}» so 'Продолжить' activates...")
+                        self.type_masked_input("input#si16:visible, input[name='si16']:visible", pos_str)
+            except Exception:
+                pass
+            self.page.wait_for_timeout(300)
+
+        self.page.wait_for_timeout(300)
         for _ in range(6):
-            self._click_continue_js_and_mouse()
+            if _is_continue_enabled_js():
+                self._click_continue_js_and_mouse()
             for _w in range(12):
                 self.page.wait_for_timeout(300)
                 self.check_and_handle_error_modal()
@@ -3240,6 +3723,22 @@ class GosuslugiDismissalBot:
                     break
             if self._is_on_step12_mvd_screen_js() or self._has_advanced_past_step12_js():
                 break
+
+        # Never proceed to Step 12 MVD if still stuck on Contract screen!
+        still_on_contract = False
+        try:
+            still_on_contract = bool(
+                self.page.evaluate(
+                    """() => Array.from(document.querySelectorAll('h1, h2, h3')).some(h => {
+                        const r = h.getBoundingClientRect();
+                        return r.width > 5 && (h.innerText || '').toLowerCase().includes('информацию о договоре');
+                    })"""
+                )
+            )
+        except Exception:
+            pass
+        if still_on_contract:
+            raise RuntimeError("Step 11: Кнопка «Продолжить» осталась неактивной на экране «Укажите информацию о договоре»")
 
         # Steps 12 -> 13 -> 14 -> 15: MVD Destination Division (uses row's ПодразделениеМВД if filled, else global UFMS_DEPARTMENT),
         # Employee Consent ('Подтвердить'), and Final Submission ('Отправить')

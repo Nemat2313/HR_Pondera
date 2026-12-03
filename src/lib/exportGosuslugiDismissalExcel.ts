@@ -91,9 +91,15 @@ export function exportGosuslugiDismissalExcel(
   const rows = records.map((r) => [
     r.sicil || '',
     r.code || r.sicil || '',
-    (r.lastName || '').trim() || 'Нет',
+    (() => {
+      const s = (r.lastName || '').trim();
+      return !s || /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i.test(s) ? '.' : s;
+    })(),
     r.firstName || '',
-    (r.middleName || '').trim() || 'Нет',
+    (() => {
+      const s = (r.middleName || '').trim();
+      return !s || /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i.test(s) ? '' : s;
+    })(),
     r.birthDate || '',
     r.gender || 'Мужской',
     r.hireDate || '',

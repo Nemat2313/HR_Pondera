@@ -293,6 +293,20 @@ const LATIN_TO_CYRILLIC_PLACES: Array<[RegExp, string]> = [
  * forbidden by Gosuslugi's Step 6 / Step 7 validators:
  * - 'Место рождения может содержать символы кириллицы, пробел, дефис, запятые, точки, цифры, до 99 символов'
  */
+const EMPTY_VKS_NAME_RE = /^(нет|-|—|–|не указано|не заполнено|yok|none|null|\.)$/i;
+
+function normalizeVksNameRequiredToDot(val?: string | null): string {
+  const s = String(val ?? '').trim();
+  if (!s || EMPTY_VKS_NAME_RE.test(s)) return '.';
+  return s;
+}
+
+function normalizeVksOptionalPatronymic(val?: string | null): string {
+  const s = String(val ?? '').trim();
+  if (!s || EMPTY_VKS_NAME_RE.test(s)) return '';
+  return s;
+}
+
 export function sanitizeCyrillicGosuslugiText(
   raw: string | undefined | null,
   fallback = '',
@@ -300,6 +314,7 @@ export function sanitizeCyrillicGosuslugiText(
 ): string {
   let s = String(raw || '').trim();
   if (!s) return fallback;
+  if (fallback === '.' && s === '.') return '.';
 
   for (const [rx, rep] of LATIN_TO_CYRILLIC_PLACES) {
     s = s.replace(rx, rep);
@@ -593,19 +608,14 @@ export function validateVksWorkerRecord(
     issues.push({ field, ru, tr });
   };
 
-  // 1. Name (Фамилия / Имя / Отчество — Gosuslugi requires Russian Cyrillic)
-  if (!w.firstName || !w.firstName.trim()) {
-    addIssue('name', 'Не указано Имя', 'Ad (Имя) alanı boş');
-  } else if (/[A-Za-z]/.test(w.firstName)) {
+  // 1. Name (Фамилия / Имя / Отчество — Gosuslugi requires Russian Cyrillic; empty Фамилия or Имя uses '.')
+  if (!w.firstName?.trim() && !w.lastName?.trim()) {
+    addIssue('name', 'Не указаны ФИО (Имя / Фамилия)', 'Ad / Soyad (ФИО) alanı boş');
+  }
+  if (w.firstName?.trim() && w.firstName.trim() !== '.' && /[A-Za-z]/.test(w.firstName)) {
     addIssue('name', 'Имя должно быть на кириллице', 'Ad (Имя) Rusça Kiril harfleriyle olmalı');
   }
-  if (!w.lastName || !w.lastName.trim()) {
-    addIssue(
-      'name',
-      'Не указана Фамилия (если нет — укажите «Нет»)',
-      'Soyadı (Фамилия) boş (yoksa «Нет» yazın)'
-    );
-  } else if (/[A-Za-z]/.test(w.lastName)) {
+  if (w.lastName?.trim() && w.lastName.trim() !== '.' && /[A-Za-z]/.test(w.lastName)) {
     addIssue('name', 'Фамилия должна быть на кириллице', 'Soyadı (Фамилия) Rusça Kiril harfleriyle olmalı');
   }
 
@@ -2035,16 +2045,10 @@ export default function GosuslugiVksView({
 
         const sicil = String(emp.sicil_no || raw['Sicil No'] || '');
         const rawLastRu = String(raw['Soyadı (Kiril)'] || emp.soyadi || '').trim();
-        const lastNameRu =
-          !rawLastRu || ['-', '—', '–', 'нет', 'yok', 'none'].includes(rawLastRu.toLowerCase())
-            ? 'Нет'
-            : rawLastRu;
+        const lastNameRu = normalizeVksNameRequiredToDot(rawLastRu);
         const firstNameRu = String(raw['Adı (Kiril)'] || emp.adi || '').trim();
         const rawMidRu = String(raw['Baba Adı (Kiril)'] || emp.baba_adi || '').trim();
-        const middleNameRu =
-          !rawMidRu || ['-', '—', '–', 'нет', 'yok', 'none'].includes(rawMidRu.toLowerCase())
-            ? 'Нет'
-            : rawMidRu;
+        const middleNameRu = normalizeVksOptionalPatronymic(rawMidRu);
         const rawNat = String(emp.uyruk || raw['Uyruk'] || 'TURKIYE').toUpperCase();
         const citizenshipRu = CITIZENSHIP_MAP_RU[rawNat] || rawNat;
         const genderRaw = String(emp.cinsiyet || raw['Cinsiyet'] || 'Erkek');
@@ -2332,9 +2336,9 @@ export default function GosuslugiVksView({
               : 'pending',
           sicil: sicilVal,
           code: sicilVal,
-          lastName: String(item.lastName || wRec.Фамилия || 'Нет').trim(),
+          lastName: normalizeVksNameRequiredToDot(item.lastName || wRec.Фамилия),
           firstName: String(item.firstName || wRec.Имя || '').trim(),
-          middleName: String(item.middleName || wRec.Отчество || 'НЕТ').trim(),
+          middleName: normalizeVksOptionalPatronymic(item.middleName || wRec.Отчество),
           birthDate: formatDateRu(item.birthDate || wRec.ДатаРождения),
           gender: String(item.gender || wRec.Пол || 'Мужской').trim(),
           citizenship: String(item.citizenship || wRec.ТекущееГражданство || 'Турция').trim(),
@@ -3195,14 +3199,15 @@ export default function GosuslugiVksView({
             }
 
             const resolvedLastName = lName
-              ? sanitizeCyrillicGosuslugiText(lName, prevW?.lastName || 'Нет', false)
-              : prevW?.lastName || 'Нет';
+              ? normalizeVksNameRequiredToDot(sanitizeCyrillicGosuslugiText(lName, '.', false))
+              : normalizeVksNameRequiredToDot(prevW?.lastName);
             const resolvedFirstName = fName
               ? sanitizeCyrillicGosuslugiText(fName, prevW?.firstName || '', false)
               : prevW?.firstName || '';
-            const resolvedMiddleName = mName
-              ? sanitizeCyrillicGosuslugiText(mName, prevW?.middleName || 'НЕТ', false)
-              : prevW?.middleName || 'НЕТ';
+            const cleanIncomingMid = normalizeVksOptionalPatronymic(mName);
+            const resolvedMiddleName = cleanIncomingMid
+              ? sanitizeCyrillicGosuslugiText(cleanIncomingMid, '', false)
+              : normalizeVksOptionalPatronymic(prevW?.middleName);
 
             const record: GosuslugiVksWorkerRecord = {
               id: prevW?.id || `excel-vks-${sn}-${idx}`,
@@ -3659,12 +3664,15 @@ export default function GosuslugiVksView({
     list.map((w) => {
       const monthlyPeriods = buildWorkerMonthlyPeriods(w, periodStart, periodEnd);
       const cleanCit = sanitizeCyrillicGosuslugiText(w.citizenship, 'Турция', false);
+      const safeLast = normalizeVksNameRequiredToDot(w.lastName);
+      const safeFirst = normalizeVksNameRequiredToDot(w.firstName);
+      const safeMid = normalizeVksOptionalPatronymic(w.middleName);
       return {
         Sicil: w.sicil,
         Код: w.code || w.sicil,
-        Фамилия: sanitizeCyrillicGosuslugiText(w.lastName, 'Нет', false),
-        Имя: sanitizeCyrillicGosuslugiText(w.firstName, 'Нет', false),
-        Отчество: sanitizeCyrillicGosuslugiText(w.middleName || 'НЕТ', 'НЕТ', false),
+        Фамилия: safeLast === '.' ? '.' : sanitizeCyrillicGosuslugiText(safeLast, '.', false),
+        Имя: safeFirst === '.' ? '.' : sanitizeCyrillicGosuslugiText(safeFirst, '.', false),
+        Отчество: safeMid ? sanitizeCyrillicGosuslugiText(safeMid, '', false) : '',
         ДатаРождения: w.birthDate,
         Пол: w.gender,
         ТекущееГражданство: cleanCit,

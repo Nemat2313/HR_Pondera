@@ -140,22 +140,24 @@ function mapZupDepartmentToRegion(zupDept?: string | null): string {
   return '';
 }
 
-function normalizeEmptyToNet(val?: string | null): string {
+const EMPTY_NAME_PLACEHOLDERS = new Set([
+  '-', '—', '–', 'нет', 'не указано', 'не заполнено', 'yok', 'none', 'null', '.',
+]);
+
+function normalizeNameRequiredToDot(val?: string | null): string {
   const v = String(val || '').trim();
-  if (
-    !v ||
-    ['-', '—', '–', 'нет', 'не указано', 'не заполнено', 'yok', 'none', 'null'].includes(
-      v.toLowerCase()
-    )
-  ) {
-    return 'Нет';
+  if (!v || EMPTY_NAME_PLACEHOLDERS.has(v.toLowerCase())) {
+    return '.';
   }
   return v;
 }
 
 function cleanOptionalPart(val?: string | null): string {
-  const n = normalizeEmptyToNet(val);
-  return n === 'Нет' ? '' : n;
+  const v = String(val || '').trim();
+  if (!v || EMPTY_NAME_PLACEHOLDERS.has(v.toLowerCase())) {
+    return '';
+  }
+  return v;
 }
 
 function splitCyrillicFullName(
@@ -175,9 +177,9 @@ function splitCyrillicFullName(
 
   if (!cleanZup) {
     return {
-      lastName: normalizeEmptyToNet(eLast),
+      lastName: normalizeNameRequiredToDot(eLast),
       firstName: eFirst,
-      middleName: normalizeEmptyToNet(eMid),
+      middleName: eMid,
     };
   }
 
@@ -190,9 +192,9 @@ function splitCyrillicFullName(
     );
     if (normFull === normEbaCombined) {
       return {
-        lastName: normalizeEmptyToNet(eLast),
+        lastName: normalizeNameRequiredToDot(eLast),
         firstName: eFirst,
-        middleName: normalizeEmptyToNet(eMid),
+        middleName: eMid,
       };
     }
   }
@@ -201,36 +203,36 @@ function splitCyrillicFullName(
   if (parts.length === 1) {
     if (eLast && eFirst) {
       return {
-        lastName: normalizeEmptyToNet(eLast),
+        lastName: normalizeNameRequiredToDot(eLast),
         firstName: eFirst,
-        middleName: normalizeEmptyToNet(eMid),
+        middleName: eMid,
       };
     }
-    return { lastName: 'Нет', firstName: parts[0], middleName: 'Нет' };
+    return { lastName: '.', firstName: parts[0], middleName: '' };
   }
 
   // If eBA explicitly recorded NO surname (eLast === '') while having a given name (eFirst !== ''),
-  // keep all 1C ZUP name words in firstName and set lastName = 'Нет'
+  // keep all 1C ZUP name words in firstName and set lastName = '.'
   if (!eLast && eFirst) {
     return {
-      lastName: 'Нет',
+      lastName: '.',
       firstName: cleanZup,
-      middleName: normalizeEmptyToNet(eMid),
+      middleName: eMid,
     };
   }
 
   if (parts.length === 2) {
     return {
-      lastName: normalizeEmptyToNet(parts[0]),
+      lastName: normalizeNameRequiredToDot(parts[0]),
       firstName: parts[1],
-      middleName: normalizeEmptyToNet(eMid),
+      middleName: eMid,
     };
   }
 
   return {
-    lastName: normalizeEmptyToNet(parts[0]),
+    lastName: normalizeNameRequiredToDot(parts[0]),
     firstName: parts[1],
-    middleName: normalizeEmptyToNet(parts.slice(2).join(' ')),
+    middleName: cleanOptionalPart(parts.slice(2).join(' ')),
   };
 }
 

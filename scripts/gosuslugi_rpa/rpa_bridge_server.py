@@ -1111,10 +1111,16 @@ def run_robot_worker(
 
 
 ALLOWED_ORIGINS = {
+    "https://cabinet.powerise.ru",
+    "http://cabinet.powerise.ru",
+    "https://powerise.ru",
+    "https://www.powerise.ru",
     "https://hr.pondera.network",
     "http://hr.pondera.network",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
     "http://localhost:8080",
     "http://127.0.0.1:8080",
 }
@@ -1131,10 +1137,17 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
 class RPABridgeHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self):
         origin = (self.headers.get("Origin") or "").strip().rstrip("/")
-        if origin in ALLOWED_ORIGINS or origin.endswith(".pondera.network"):
+        if (
+            origin in ALLOWED_ORIGINS
+            or origin.endswith(".powerise.ru")
+            or origin.endswith(".pondera.network")
+            or origin.startswith("http://localhost:")
+            or origin.startswith("http://127.0.0.1:")
+        ):
             self.send_header("Access-Control-Allow-Origin", origin)
         else:
-            self.send_header("Access-Control-Allow-Origin", "https://hr.pondera.network")
+            self.send_header("Access-Control-Allow-Origin", "https://cabinet.powerise.ru")
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Access-Control-Allow-Private-Network", "true")
