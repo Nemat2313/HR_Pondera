@@ -1560,7 +1560,7 @@ export default function GosuslugiDismissalPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: captureScreenshots || isSingleMode ? 'check_status_single' : 'check_status_fast',
-          search_scope: isSingleMode ? 'all_from_start' : 'pending_only',
+          search_scope: 'all_from_start',
           capture_screenshots: captureScreenshots,
           skip_central_merge: true,
           records: checkRecords,
@@ -2619,11 +2619,11 @@ export default function GosuslugiDismissalPanel({
 
       {/* Workers Table */}
       <div className="bg-white dark:bg-[#131C31] rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto max-h-[500px]">
-          <table className="w-full text-left text-xs whitespace-nowrap">
-            <thead className="bg-slate-50 dark:bg-slate-900/90 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider sticky top-0 z-10 border-b border-slate-200 dark:border-slate-800">
+        <div className="overflow-x-auto max-h-[540px]">
+          <table className="w-full text-left text-[11px] leading-tight">
+            <thead className="bg-slate-50 dark:bg-slate-900/90 text-slate-600 dark:text-slate-300 font-bold uppercase text-[9.5px] tracking-wide sticky top-0 z-10 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="py-2.5 px-3">
+                <th className="py-2 px-2 w-7">
                   <input
                     type="checkbox"
                     checked={validWorkersCount > 0 && selectedValidCount === validWorkersCount}
@@ -2631,23 +2631,22 @@ export default function GosuslugiDismissalPanel({
                     className="rounded border-slate-300 cursor-pointer"
                   />
                 </th>
-                <th className="py-2.5 px-3 min-w-[165px]">{lang === 'ru' ? 'Статус / Проверка' : 'Durum / Kontrol'}</th>
-                <th className="py-2.5 px-3">{lang === 'ru' ? 'Таб. №' : 'Sicil'}</th>
-                <th className="py-2.5 px-3 min-w-[180px]">{lang === 'ru' ? 'ФИО (Кириллица)' : 'Ad Soyad (Kiril)'}</th>
-                <th className="py-2.5 px-3 min-w-[120px]">{lang === 'ru' ? 'Дата рожд. / Пол' : 'Doğum / Cinsiyet'}</th>
-                <th className="py-2.5 px-3">{lang === 'ru' ? 'Гражданство' : 'Uyruk'}</th>
-                <th className="py-2.5 px-3 min-w-[175px]">{lang === 'ru' ? 'Паспорт (Серия/№/Дата/Кем)' : 'Pasaport Bilgileri'}</th>
-                <th className="py-2.5 px-3 min-w-[160px]">{lang === 'ru' ? 'Патент и Бланк' : 'Patent & Blank No'}</th>
-                <th className="py-2.5 px-3 min-w-[155px]">{lang === 'ru' ? 'Дата приема / увольнения' : 'Giriş / Çıkış Tarihi'}</th>
-                <th className="py-2.5 px-3 min-w-[145px]">{lang === 'ru' ? 'Должность / Собств. жел.' : 'Görev / İstifa'}</th>
-                <th className="py-2.5 px-3 min-w-[220px]">{lang === 'ru' ? 'Регион / Адрес работы / МВД' : 'Bölge / Çalışma Adresi / MVD'}</th>
-                <th className="py-2.5 px-3 text-right">{lang === 'ru' ? 'Действия' : 'İşlem'}</th>
+                <th className="py-2 px-2 w-[142px]">{lang === 'ru' ? 'Статус / Заявка / PDF' : 'Durum / Заявка / PDF'}</th>
+                <th className="py-2 px-2 w-[88px]">{lang === 'ru' ? 'Таб. №' : 'Sicil'}</th>
+                <th className="py-2 px-2 w-[148px]">{lang === 'ru' ? 'ФИО (Кириллица)' : 'Ad Soyad (Kiril)'}</th>
+                <th className="py-2 px-2 w-[98px]">{lang === 'ru' ? 'Д.Р. / Гражд.' : 'Doğum / Uyruk'}</th>
+                <th className="py-2 px-2 w-[124px]">{lang === 'ru' ? 'Паспорт' : 'Pasaport'}</th>
+                <th className="py-2 px-2 w-[118px]">{lang === 'ru' ? 'Патент / Бланк' : 'Patent & Blank'}</th>
+                <th className="py-2 px-2 w-[130px]">{lang === 'ru' ? 'Приём / Увольн.' : 'Giriş / Çıkış'}</th>
+                <th className="py-2 px-2 w-[122px]">{lang === 'ru' ? 'Должность' : 'Görev / İstifa'}</th>
+                <th className="py-2 px-2 w-[138px]">{lang === 'ru' ? 'Регион / Адрес / МВД' : 'Bölge / Adres / MVD'}</th>
+                <th className="py-2 px-2 w-[80px] text-right">{lang === 'ru' ? 'Действия' : 'İşlem'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
               {filteredWorkers.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-12 text-center text-slate-500 dark:text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-500 dark:text-slate-400">
                     <UserMinus className="w-8 h-8 mx-auto mb-2 opacity-40" />
                     <p className="font-bold text-sm text-slate-700 dark:text-slate-300">
                       {lang === 'ru'
@@ -2675,6 +2674,8 @@ export default function GosuslugiDismissalPanel({
                     (w.workAddress || '').trim() ||
                     (w.ufmsDepartment || '').trim()
                   );
+                  const fullNameStr = `${w.lastName} ${w.firstName}${w.middleName ? ` ${w.middleName}` : ''}`.trim();
+                  const genderShort = String(w.gender || '').toLowerCase().startsWith('ж') ? 'Ж' : 'М';
                   return (
                     <React.Fragment key={w.id}>
                       <tr
@@ -2689,7 +2690,7 @@ export default function GosuslugiDismissalPanel({
                                 : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                           }`}
                       >
-                        <td className="py-2.5 px-3">
+                        <td className="py-1.5 px-2 align-middle">
                           <input
                             type="checkbox"
                             checked={w.selected && !!v?.isValid}
@@ -2697,10 +2698,10 @@ export default function GosuslugiDismissalPanel({
                             className="rounded border-slate-300 cursor-pointer"
                           />
                         </td>
-                        <td className="py-2.5 px-3">
+                        <td className="py-1.5 px-2 align-middle max-w-[148px]">
                           {w.status === 'processing' ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 dark:bg-cyan-900 text-cyan-800 dark:text-cyan-200">
-                              <Loader2 className="w-3 h-3 animate-spin" />
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-cyan-100 dark:bg-cyan-900 text-cyan-800 dark:text-cyan-200">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
                               {lang === 'ru' ? 'В процессе...' : 'İşleniyor...'}
                             </span>
                           ) : w.status === 'success' || w.alreadyNotified || w.applicationNo ? (
@@ -2720,321 +2721,239 @@ export default function GosuslugiDismissalPanel({
                                     ? 'Отправлено'
                                     : 'Gönderildi'
                                   : lang === 'ru'
-                                    ? 'Уведомление подано'
+                                    ? 'Подано'
                                     : 'Bildirimi Yapılmış');
                               return (
-                                <div className="space-y-1">
-                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
-                                    {isRejected ? <AlertCircle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
-                                    {label}
+                                <div className="space-y-0.5">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold max-w-full truncate ${badgeCls}`}
+                                    title={w.statusDetail ? `${label}: ${w.statusDetail}` : label}
+                                  >
+                                    {isRejected ? <AlertCircle className="w-2.5 h-2.5 shrink-0" /> : <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />}
+                                    <span className="truncate">{label}</span>
                                   </span>
-                                  {w.applicationNo && (
-                                    <div className="text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300">
-                                      № {w.applicationNo}
-                                    </div>
-                                  )}
-                                  {w.statusDetail && (
-                                    <p
-                                      className={`text-[10px] font-medium truncate max-w-[195px] ${isRejected ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'
-                                        }`}
-                                      title={w.statusDetail}
-                                    >
-                                      {w.statusDetail}
-                                    </p>
-                                  )}
-                                  {(w.pdfFilename || w.statusPdfFilename) && (
-                                    <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                                      {w.pdfFilename && (
-                                        <a
-                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.pdfFilename)}&type=${encodeURIComponent(notificationMode)}`}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold"
-                                          title={w.pdfFilename}
-                                        >
-                                          <FileText className="w-2.5 h-2.5" />
-                                          PDF
-                                        </a>
-                                      )}
-                                      {w.statusPdfFilename && (
-                                        <a
-                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.statusPdfFilename)}&screenshot=1&type=${encodeURIComponent(notificationMode)}`}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 hover:bg-violet-200 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200 text-[10px] font-bold"
-                                          title={w.statusPdfFilename}
-                                        >
-                                          <FileText className="w-2.5 h-2.5" />
-                                          A4
-                                        </a>
-                                      )}
-                                    </div>
-                                  )}
-                                  {w.notificationInfo && !w.applicationNo && (
-                                    <p className="text-[10px] text-indigo-700 dark:text-indigo-300 font-medium truncate max-w-[185px]" title={w.notificationInfo}>
-                                      {w.notificationInfo}
-                                    </p>
-                                  )}
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {w.applicationNo ? (
+                                      <span className="text-[9.5px] font-mono font-bold text-slate-700 dark:text-slate-300">
+                                        № {w.applicationNo}
+                                      </span>
+                                    ) : w.notificationInfo ? (
+                                      <span className="text-[9.5px] text-indigo-700 dark:text-indigo-300 font-medium truncate max-w-[138px]" title={w.notificationInfo}>
+                                        {w.notificationInfo}
+                                      </span>
+                                    ) : null}
+                                    {w.pdfFilename && (
+                                      <a
+                                        href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.pdfFilename)}&type=${encodeURIComponent(notificationMode)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[9px] font-bold"
+                                        title={w.pdfFilename}
+                                      >
+                                        PDF
+                                      </a>
+                                    )}
+                                    {w.statusPdfFilename && (
+                                      <a
+                                        href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.statusPdfFilename)}&screenshot=1&type=${encodeURIComponent(notificationMode)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-violet-100 hover:bg-violet-200 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200 text-[9px] font-bold"
+                                        title={w.statusPdfFilename}
+                                      >
+                                        A4
+                                      </a>
+                                    )}
+                                  </div>
                                 </div>
                               );
                             })()
                           ) : v?.isValid ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                              <CheckCircle2 className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
                               {lang === 'ru' ? 'Готов к МВД' : 'MVD Hazır'}
                             </span>
                           ) : (
                             <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
-                                <AlertTriangle className="w-3 h-3" />
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
+                                <AlertTriangle className="w-2.5 h-2.5" />
                                 {lang === 'ru'
-                                  ? `Блок: ${v?.issues.length} ош.`
-                                  : `Bloke: ${v?.issues.length} hata`}
+                                  ? `Блок: ${v?.issues.length}`
+                                  : `Bloke: ${v?.issues.length}`}
                               </span>
-                              <p className="text-[10px] text-rose-600 dark:text-rose-400 font-medium max-w-[180px] truncate" title={v?.issues.map((i) => (lang === 'ru' ? i.ru : i.tr)).join(', ')}>
+                              <p className="text-[9.5px] text-rose-600 dark:text-rose-400 font-medium truncate max-w-[138px]" title={v?.issues.map((i) => (lang === 'ru' ? i.ru : i.tr)).join(', ')}>
                                 {v?.issues[0] ? (lang === 'ru' ? v.issues[0].ru : v.issues[0].tr) : ''}
                               </p>
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white">
-                          <div>{w.sicil}</div>
+                        <td className="py-1.5 px-2 align-middle font-mono font-bold text-slate-900 dark:text-white max-w-[92px]">
+                          <div className="truncate">{w.sicil}</div>
                           {w.zupDepartment && (
                             <div
-                              className="text-[9.5px] font-sans font-semibold text-indigo-600 dark:text-indigo-400 truncate max-w-[115px]"
+                              className="text-[9px] font-sans font-semibold text-indigo-600 dark:text-indigo-400 truncate"
                               title={w.zupDepartment}
                             >
                               {w.zupDepartment}
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
-                            {w.lastName} {w.firstName}
+                        <td className="py-1.5 px-2 align-middle max-w-[152px]">
+                          <div
+                            className="font-bold text-slate-900 dark:text-white line-clamp-2 break-words"
+                            title={fullNameStr}
+                          >
+                            {fullNameStr}
                           </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
-                            {w.middleName || '—'}
+                        </td>
+                        <td className="py-1.5 px-2 align-middle max-w-[100px]">
+                          <div className="font-mono text-slate-900 dark:text-slate-200 whitespace-nowrap">
+                            {w.birthDate || '—'} <span className="text-[9px] font-sans text-slate-400">{genderShort}</span>
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 truncate" title={w.citizenship}>
+                            {w.citizenship}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono text-slate-900 dark:text-slate-200">{w.birthDate || '—'}</div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">{w.gender}</div>
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                          {w.citizenship}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono font-bold text-slate-900 dark:text-white">
+                        <td className="py-1.5 px-2 align-middle max-w-[128px]">
+                          <div className="font-mono font-bold text-slate-900 dark:text-white truncate">
                             {w.passportSeries} {w.passportNumber || '—'}
                           </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[175px]" title={`${w.passportIssueDate} ${w.passportIssuedBy}`}>
+                          <div className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate" title={`${w.passportIssueDate} ${w.passportIssuedBy}`}>
                             {w.passportIssueDate} • {w.passportIssuedBy}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-mono font-bold text-teal-700 dark:text-teal-300">
+                        <td className="py-1.5 px-2 align-middle max-w-[122px]">
+                          <div className="font-mono font-bold text-teal-700 dark:text-teal-300 truncate">
                             {w.patentSeries || '—'} № {w.patentNumber || '—'}
                           </div>
-                          <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                            Бланк: {w.blankSeries || '—'} {w.blankNumber || '—'}
+                          <div className="text-[9.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            {w.blankSeries || '—'} {w.blankNumber || '—'}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 font-mono">
+                        <td className="py-1.5 px-2 align-middle font-mono max-w-[134px]">
                           {isHiring ? (
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-1">
-                                <span className="text-[10px] font-sans font-bold text-emerald-700 dark:text-emerald-400">
-                                  {lang === 'ru' ? 'Приём:' : 'Giriş:'}
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                                <span className="font-sans font-bold text-emerald-700 dark:text-emerald-400">
+                                  {lang === 'ru' ? 'Приём' : 'Giriş'}
                                 </span>
-                                <input
-                                  type="date"
-                                  value={ruDateToIsoInput(w.hireDate)}
-                                  onChange={(e) => handleInlineEventDateChange(w.id, 'hireDate', e.target.value)}
-                                  className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-300/80 dark:border-emerald-700 text-[11px] font-mono font-bold text-emerald-800 dark:text-emerald-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                                  title={
-                                    lang === 'ru'
-                                      ? 'Нажмите, чтобы изменить дату приёма для этого сотрудника'
-                                      : 'Bu personel için işe giriş tarihini değiştirmek üzere tıklayın'
-                                  }
-                                />
-                              </div>
-                              <div className="flex items-center gap-1">
                                 {w.dismissalDateSource === 'MANUAL_TODAY' && (
-                                  <span
-                                    className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 text-[9px] font-sans font-bold"
-                                    title={
-                                      lang === 'ru'
-                                        ? 'Подставлена сегодняшняя дата (можно изменить вручную)'
-                                        : 'Bugünün tarihi otomatik atandı (satırdan değiştirebilirsiniz)'
-                                    }
-                                  >
+                                  <span className="px-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[8.5px] font-sans font-bold">
                                     {lang === 'ru' ? 'Сегодня' : 'Bugün'}
                                   </span>
                                 )}
                                 {w.dismissalDateSource === 'MANUAL' && (
-                                  <span className="px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-950/80 text-teal-800 dark:text-teal-300 text-[9px] font-sans font-bold">
+                                  <span className="px-1 rounded bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 text-[8.5px] font-sans font-bold">
                                     {lang === 'ru' ? 'Ручн.' : 'Manuel'}
                                   </span>
                                 )}
                                 {w.dismissalDateSource === 'EBA_FALLBACK' && (
-                                  <span className="px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-sans font-bold">
-                                    eBA
-                                  </span>
+                                  <span className="px-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[8.5px] font-sans font-bold">eBA</span>
                                 )}
-                                {(w.dismissalDateSource === '1C_ZUP' ||
-                                  w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
-                                  <span className="px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 text-[9px] font-sans font-bold">
-                                    ZUP
-                                  </span>
+                                {(w.dismissalDateSource === '1C_ZUP' || w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
+                                  <span className="px-1 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[8.5px] font-sans font-bold">ZUP</span>
                                 )}
                               </div>
+                              <input
+                                type="date"
+                                value={ruDateToIsoInput(w.hireDate)}
+                                onChange={(e) => handleInlineEventDateChange(w.id, 'hireDate', e.target.value)}
+                                className="w-[112px] px-1 py-0.5 rounded bg-white dark:bg-slate-800 border border-emerald-300/80 dark:border-emerald-700 text-[10.5px] font-mono font-bold text-emerald-800 dark:text-emerald-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                                title={lang === 'ru' ? 'Изменить дату приёма' : 'İşe giriş tarihini değiştir'}
+                              />
                             </div>
                           ) : (
-                            <div className="space-y-1">
-                              <div className="text-slate-600 dark:text-slate-400 text-[10.5px]">
-                                Прием: {w.hireDate || '—'}
-                              </div>
-                              <div className="flex items-center gap-1 flex-wrap">
-                                <span className="text-[10px] font-sans font-bold text-rose-600 dark:text-rose-400">
-                                  {lang === 'ru' ? 'Увольн.:' : 'Çıkış:'}
-                                </span>
-                                <input
-                                  type="date"
-                                  value={ruDateToIsoInput(w.dismissalDate)}
-                                  onChange={(e) => handleInlineEventDateChange(w.id, 'dismissalDate', e.target.value)}
-                                  className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-rose-300/80 dark:border-rose-700 text-[11px] font-mono font-bold text-rose-700 dark:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-500 cursor-pointer"
-                                  title={
-                                    lang === 'ru'
-                                      ? 'Нажмите, чтобы изменить дату увольнения для этого сотрудника'
-                                      : 'Bu personel için işten çıkış tarihini değiştirmek üzere tıklayın'
-                                  }
-                                />
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-1 text-[9.5px] text-slate-500 dark:text-slate-400">
+                                <span className="truncate">{w.hireDate || '—'}</span>
                                 {w.dismissalDateSource === 'MANUAL_TODAY' && (
-                                  <span
-                                    className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 text-[9px] font-sans font-bold"
-                                    title={
-                                      lang === 'ru'
-                                        ? 'Сотрудник ещё не уволен в 1С — подставлена сегодняшняя дата (можно изменить вручную)'
-                                        : 'Sistemde henüz çıkış yapılmamış — bugünün tarihi atandı (satırdan değiştirebilirsiniz)'
-                                    }
-                                  >
+                                  <span className="px-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[8.5px] font-sans font-bold shrink-0">
                                     {lang === 'ru' ? 'Сегодня' : 'Bugün'}
                                   </span>
                                 )}
                                 {w.dismissalDateSource === 'MANUAL' && (
-                                  <span className="px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-950/80 text-teal-800 dark:text-teal-300 text-[9px] font-sans font-bold">
+                                  <span className="px-1 rounded bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 text-[8.5px] font-sans font-bold shrink-0">
                                     {lang === 'ru' ? 'Ручн.' : 'Manuel'}
                                   </span>
                                 )}
                                 {w.dismissalDateSource === 'EBA_FALLBACK' && (
-                                  <span
-                                    className="px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-sans font-bold"
-                                    title={
-                                      lang === 'ru'
-                                        ? 'Статус Увольнение из 1С ЗУП; дата увольнения дополнена из eBA (в отчете 1С пока нет колонки Дата увольнения)'
-                                        : "Çıkış durumu 1C ZUP'tan; çıkış tarihi ise 1C ZUP raporuna «Дата увольнения» sütunu eklenene kadar eBA'dan tamamlandı"
-                                    }
-                                  >
-                                    eBA
-                                  </span>
+                                  <span className="px-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[8.5px] font-sans font-bold shrink-0">eBA</span>
                                 )}
-                                {(w.dismissalDateSource === '1C_ZUP' ||
-                                  w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
-                                  <span
-                                    className="px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 text-[9px] font-sans font-bold"
-                                    title={
-                                      lang === 'ru'
-                                        ? 'Официальная дата из 1С ЗУП'
-                                        : 'Doğrudan 1C ZUP resmi çıkış tarihi'
-                                    }
-                                  >
-                                    ZUP
-                                  </span>
+                                {(w.dismissalDateSource === '1C_ZUP' || w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
+                                  <span className="px-1 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[8.5px] font-sans font-bold shrink-0">ZUP</span>
                                 )}
                               </div>
+                              <input
+                                type="date"
+                                value={ruDateToIsoInput(w.dismissalDate)}
+                                onChange={(e) => handleInlineEventDateChange(w.id, 'dismissalDate', e.target.value)}
+                                className="w-[112px] px-1 py-0.5 rounded bg-white dark:bg-slate-800 border border-rose-300/80 dark:border-rose-700 text-[10.5px] font-mono font-bold text-rose-700 dark:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-500 cursor-pointer"
+                                title={lang === 'ru' ? 'Изменить дату увольнения' : 'İşten çıkış tarihini değiştir'}
+                              />
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[150px]" title={w.position}>
+                        <td className="py-1.5 px-2 align-middle max-w-[126px]">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate" title={w.position}>
                             {w.position}
                           </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400" title={w.exitReason || ''}>
-                            Собств. жел.: <strong>{w.voluntaryResignation}</strong>
-                            {w.exitReason ? ` (${w.exitReason})` : ''}
+                          <div className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate" title={w.exitReason || ''}>
+                            Собств.: <strong>{w.voluntaryResignation}</strong>
+                            {w.exitReason ? ` • ${w.exitReason}` : ''}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-1.5">
+                        <td className="py-1.5 px-2 align-middle max-w-[144px]">
+                          <div className="flex items-center gap-1">
                             <span
-                              className="font-bold text-slate-800 dark:text-slate-200 truncate max-w-[175px]"
+                              className="font-bold text-slate-800 dark:text-slate-200 truncate"
                               title={`${effPatentRegion} (${effPatentRegionFull})`}
                             >
                               {effPatentRegion}
                             </span>
                             <span
-                              className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${hasCustomMvdFields
-                                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                              className={`px-1 rounded text-[8.5px] font-bold shrink-0 ${hasCustomMvdFields
+                                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                                 }`}
-                              title={
-                                hasCustomMvdFields
-                                  ? lang === 'ru'
-                                    ? 'Индивидуальные настройки строки'
-                                    : 'Satıra özel ayar'
-                                  : lang === 'ru'
-                                    ? 'Из общих настроек сверху'
-                                    : 'Üstteki genel ayarlardan'
-                              }
                             >
                               {hasCustomMvdFields
-                                ? lang === 'ru'
-                                  ? 'Свой'
-                                  : 'Özel'
-                                : lang === 'ru'
-                                  ? 'Общ.'
-                                  : 'Genel'}
+                                ? lang === 'ru' ? 'Свой' : 'Özel'
+                                : lang === 'ru' ? 'Общ.' : 'Genel'}
                             </span>
                           </div>
                           <div
-                            className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[215px]"
-                            title={effWorkAddress}
+                            className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate"
+                            title={`${effWorkAddress}${effUfmsDept ? ` | ${effUfmsDept}` : ''}`}
                           >
-                            📍 {effWorkAddress}
-                          </div>
-                          <div
-                            className="text-[10px] text-indigo-700 dark:text-indigo-300 font-medium truncate max-w-[215px]"
-                            title={effUfmsDept}
-                          >
-                            🏛️ {effUfmsDept}
+                            {effUfmsDept || effWorkAddress}
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="py-1.5 px-2 align-middle text-right">
+                          <div className="flex items-center justify-end gap-1">
                             <button
                               onClick={() => setEditingRowId(isEditing ? null : w.id)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
+                              className="p-1 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 cursor-pointer"
                               title={lang === 'ru' ? 'Редактировать строку' : 'Satırı Düzenle'}
                             >
-                              <Edit3 className="w-3.5 h-3.5" />
+                              <Edit3 className="w-3 h-3" />
                             </button>
                             {(w.status === 'success' || w.alreadyNotified || w.applicationNo) && (
                               <button
                                 onClick={() => handleCheckStatuses(true, w)}
                                 disabled={bridgeStatus.running || isCheckingStatus}
-                                className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-40 cursor-pointer"
+                                className="p-1 rounded-md bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-40 cursor-pointer"
                                 title={lang === 'ru' ? 'Проверить статус и скачать PDF для этой заявки' : 'Bu başvuru için statü sorgula ve PDF indir'}
                               >
-                                <RefreshCw className="w-3.5 h-3.5" />
+                                <RefreshCw className="w-3 h-3" />
                               </button>
                             )}
                             <button
                               onClick={() => handleStartRobot(1, w)}
                               disabled={bridgeStatus.running || !v?.isValid}
-                              className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 disabled:opacity-40 cursor-pointer"
+                              className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 disabled:opacity-40 cursor-pointer"
                               title={lang === 'ru' ? 'Отправить только этого сотрудника' : 'Sadece bu personeli gönder'}
                             >
-                              <Play className="w-3.5 h-3.5" />
+                              <Play className="w-3 h-3" />
                             </button>
                           </div>
                         </td>
@@ -3043,7 +2962,7 @@ export default function GosuslugiDismissalPanel({
                       {/* Inline Row Editor */}
                       {isEditing && (
                         <tr className="bg-slate-50/95 dark:bg-slate-900/95">
-                          <td colSpan={12} className="p-4">
+                          <td colSpan={11} className="p-4">
                             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
                               <div>
                                 <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Фамилия</label>
