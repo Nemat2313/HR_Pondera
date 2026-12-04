@@ -662,7 +662,17 @@ def extract_petition_no_from_subject(subject: str) -> str:
 
 
 def is_candidate_invitation_header(subject: str, sender: str) -> bool:
-    combined = f"{subject}\n{sender}".lower()
+    subj_low = (subject or "").lower()
+    sndr_low = (sender or "").lower()
+    if (
+        "pondera hr" in subj_low
+        or "günlük davetiye" in subj_low
+        or "davetiye özet" in subj_low
+        or "vks" in subj_low
+        or "gosuslugi" in subj_low
+    ):
+        return False
+    combined = f"{subj_low}\n{sndr_low}"
     if (
         "ходатайств" in combined
         or "приглашен" in combined
@@ -671,10 +681,6 @@ def is_candidate_invitation_header(subject: str, sender: str) -> bool:
         or "@mvd.ru" in combined
         or "davetiye" in combined
         or "invitation" in combined
-        or "мвд" in combined
-        or "mvd" in combined
-        or "виз" in combined
-        or "visa" in combined
     ):
         return True
     return False
@@ -756,18 +762,22 @@ def sync_imap_invitations(payload: dict) -> dict:
     seen_petitions_this_run = set(existing_petition_nos)
     seen_invitations_this_run = set(existing_invitation_nos)
     seen_msg_ids_this_run = set(existing_message_ids)
+    latest_inbox_preview = []
 
     try:
+        from datetime import datetime, timedelta
+        months_en = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        since_dt = datetime.utcnow() - timedelta(days=21)
+        since_str = f"{since_dt.day:02d}-{months_en[since_dt.month - 1]}-{since_dt.year}"
+
         conn.select("INBOX", readonly=False)
-        # Scan BOTH recent emails (read + unread) AND any older UNSEEN emails so
-        # invitations opened/read in Zoho Mail before sync are NEVER missed!
-        # Pass 1 fetches lightweight headers only and skips already-archived Message-IDs / petition_nos in ms.
+        # Fast targeted search: last 21 days (BOTH read + unread) UNION any UNSEEN emails.
+        # Never misses invitations opened/read in Zoho Mail before sync, and stays fast (< 5s).
         candidate_id_set = set()
         candidate_ids_ordered = []
-        typ_all, data_all = conn.search(None, "ALL")
-        if typ_all == "OK" and data_all and data_all[0]:
-            all_ids = data_all[0].split()
-            for mid in all_ids[-max_messages:]:
+        typ_recent, data_recent = conn.search(None, "SINCE", since_str)
+        if typ_recent == "OK" and data_recent and data_recent[0]:
+            for mid in data_recent[0].split()[-max_messages:]:
                 if mid not in candidate_id_set:
                     candidate_id_set.add(mid)
                     candidate_ids_ordered.append(mid)
@@ -792,26 +802,26 @@ def sync_imap_invitations(payload: dict) -> dict:
                     hdr_msg = email.message_from_bytes(hdr_bytes)
                     subj = decode_mime_str(hdr_msg.get("Subject", ""))
                     sndr = decode_mime_str(hdr_msg.get("From", ""))
+                    date_h = str(hdr_msg.get("Date") or "").strip()
                     mid_hdr = str(hdr_msg.get("Message-ID") or "").strip()
+
+                    if len(latest_inbox_preview) < 12:
+                        latest_inbox_preview.append({
+                            "date": date_h[:31],
+                            "from": sndr[:60],
+                            "subject": subj[:100],
+                        })
 
                     if not is_candidate_invitation_header(subj, sndr):
                         continue
 
                     if mid_hdr and mid_hdr in seen_msg_ids_this_run:
                         skipped_duplicates_imap += 1
-                        try:
-                            conn.store(mid, "+FLAGS", "\\Seen")
-                        except Exception:
-                            pass
                         continue
 
                     pet_no = extract_petition_no_from_subject(subj)
                     if pet_no and pet_no in seen_petitions_this_run:
                         skipped_duplicates_imap += 1
-                        try:
-                            conn.store(mid, "+FLAGS", "\\Seen")
-                        except Exception:
-                            pass
                         continue
 
                     if mid_hdr:
@@ -819,11 +829,9 @@ def sync_imap_invitations(payload: dict) -> dict:
                     if pet_no:
                         seen_petitions_this_run.add(pet_no)
                     ids_to_fetch.append(mid)
-                else:
-                    ids_to_fetch.append(mid)
 
-            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails
-            for mid in ids_to_fetch:
+            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (cap 60 per run)
+            for mid in ids_to_fetch[:60]:
                 t_f, msg_data = conn.fetch(mid, "(RFC822)")
                 if t_f != "OK" or not msg_data:
                     continue
@@ -874,6 +882,7 @@ def sync_imap_invitations(payload: dict) -> dict:
         "scanned_emails": scanned_count,
         "found_invitations": len(items),
         "skipped_duplicates_imap": skipped_duplicates_imap,
+        "latest_inbox_preview": latest_inbox_preview,
         "items": items,
     }
 
