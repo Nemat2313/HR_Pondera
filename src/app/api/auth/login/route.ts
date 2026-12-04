@@ -51,11 +51,42 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+  const isFormSubmit =
+    contentType.includes('application/x-www-form-urlencoded') ||
+    contentType.includes('multipart/form-data');
+
+  const redirectHome = (suffix = '') => {
+    const fwdHost = request.headers.get('x-forwarded-host') || request.headers.get('host');
+    const fwdProto = (request.headers.get('x-forwarded-proto') || 'https').split(',')[0].trim();
+    const origin = fwdHost
+      ? `${fwdProto}://${fwdHost.split(',')[0].trim()}`
+      : new URL(request.url).origin;
+    return NextResponse.redirect(`${origin}/${suffix}`, 303);
+  };
+
   try {
-    const body = await request.json();
-    const { email, password, rememberMe } = body;
+    let email: unknown = '';
+    let password: unknown = '';
+    let rememberMe: boolean = true;
+
+    if (isFormSubmit) {
+      const form = await request.formData();
+      email = form.get('email') || form.get('username') || '';
+      password = form.get('password') || '';
+      const remRaw = form.get('rememberMe');
+      rememberMe = remRaw === null ? true : String(remRaw) !== 'false';
+    } else {
+      const body = await request.json();
+      email = body?.email ?? body?.username ?? '';
+      password = body?.password ?? '';
+      rememberMe = body?.rememberMe !== false;
+    }
 
     if (!email || !password) {
+      if (isFormSubmit) {
+        return redirectHome('?loginError=missing');
+      }
       return NextResponse.json(
         { success: false, message: 'Lütfen kullanıcı adı ve şifrenizi girin.' },
         { status: 400 }
@@ -95,6 +126,9 @@ export async function POST(request: Request) {
     }
 
     if (!user || !passwordValid) {
+      if (isFormSubmit) {
+        return redirectHome('?loginError=invalid');
+      }
       return NextResponse.json(
         { success: false, message: 'Kullanıcı adı veya şifre hatalı.' },
         { status: 401 }
@@ -139,13 +173,18 @@ export async function POST(request: Request) {
 
     const maxAgeSeconds = rememberMe === false ? 60 * 60 * 24 : 60 * 60 * 24 * 90;
     const token = createSessionToken(safeUser, maxAgeSeconds);
-    const response = NextResponse.json({
-      success: true,
-      user: safeUser,
-    });
+    const response = isFormSubmit
+      ? redirectHome()
+      : NextResponse.json({
+          success: true,
+          user: safeUser,
+        });
     response.headers.set('Set-Cookie', buildSessionCookieHeader(token, maxAgeSeconds));
     return response;
   } catch {
+    if (isFormSubmit) {
+      return redirectHome('?loginError=server');
+    }
     return NextResponse.json(
       { success: false, message: 'Giriş yapılırken sunucu hatası oluştu.' },
       { status: 500 }
