@@ -592,12 +592,24 @@ def process_raw_email_bytes(raw_email: bytes, fallback_id: str, items: list):
         or "приглашен" in combined_check
         or "invitation@pondera.ru" in combined_check
         or "srv_pvm_invitation@mvd.ru" in combined_check
+        or "@mvd.ru" in combined_check
+        or "davetiye" in combined_check
+        or "invitation" in combined_check
     )
-    if not is_invitation_mail or not pdf_attachments:
+    if not pdf_attachments:
         return
 
     for orig_fname, pdf_bytes in pdf_attachments:
         extracted_text = extract_pdf_text_multi_strategy(pdf_bytes)
+        pdf_low = (extracted_text or "").lower()
+        is_mvd_pdf = (
+            "приглашение на въезд" in pdf_low
+            or "invitation number" in pdf_low
+            or "номер приглашения" in pdf_low
+            or "ходатайств" in pdf_low
+        )
+        if not is_invitation_mail and not is_mvd_pdf:
+            continue
         parsed_fields = parse_mvd_invitation_fields(extracted_text, subject, body_text)
         items.append(
             {
@@ -659,6 +671,10 @@ def is_candidate_invitation_header(subject: str, sender: str) -> bool:
         or "@mvd.ru" in combined
         or "davetiye" in combined
         or "invitation" in combined
+        or "мвд" in combined
+        or "mvd" in combined
+        or "виз" in combined
+        or "visa" in combined
     ):
         return True
     return False
@@ -743,11 +759,27 @@ def sync_imap_invitations(payload: dict) -> dict:
 
     try:
         conn.select("INBOX", readonly=False)
-        # Scan UNSEEN (unread) emails first so processed invitations are never re-scanned
-        typ, data = conn.search(None, "UNSEEN")
-        if typ == "OK" and data and data[0]:
-            msg_ids = data[0].split()
-            recent_ids = msg_ids[-max_messages:]
+        # Scan BOTH recent emails (read + unread) AND any older UNSEEN emails so
+        # invitations opened/read in Zoho Mail before sync are NEVER missed!
+        # Pass 1 fetches lightweight headers only and skips already-archived Message-IDs / petition_nos in ms.
+        candidate_id_set = set()
+        candidate_ids_ordered = []
+        typ_all, data_all = conn.search(None, "ALL")
+        if typ_all == "OK" and data_all and data_all[0]:
+            all_ids = data_all[0].split()
+            for mid in all_ids[-max_messages:]:
+                if mid not in candidate_id_set:
+                    candidate_id_set.add(mid)
+                    candidate_ids_ordered.append(mid)
+        typ_unseen, data_unseen = conn.search(None, "UNSEEN")
+        if typ_unseen == "OK" and data_unseen and data_unseen[0]:
+            for mid in data_unseen[0].split()[-max_messages:]:
+                if mid not in candidate_id_set:
+                    candidate_id_set.add(mid)
+                    candidate_ids_ordered.append(mid)
+
+        if candidate_ids_ordered:
+            recent_ids = candidate_ids_ordered
             scanned_count = len(recent_ids)
 
             # Pass 1: Fetch lightweight headers in chunks (fast even for 500+ emails)
