@@ -985,6 +985,7 @@ export function syncZohoInvitationsFromImap(
   skippedDuplicates: number;
   matchedCount: number;
   savedItems: Array<{ invitation_no: string; matched_sicil_no: string; pdf_filename: string }>;
+  latestInboxPreview?: Array<{ date: string; from: string; subject: string }>;
 } {
   const db = dbInstance || getDb();
   ensureInvitationsTables(db);
@@ -1086,6 +1087,7 @@ export function syncZohoInvitationsFromImap(
     skippedDuplicates,
     matchedCount,
     savedItems,
+    latestInboxPreview: Array.isArray(pyRes.latest_inbox_preview) ? pyRes.latest_inbox_preview : [],
   };
 }
 
