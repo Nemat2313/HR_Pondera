@@ -2305,34 +2305,140 @@ class GosuslugiDismissalBot:
             return "RNR"
         return "PATENT" if has_num else "NO_DOC"
 
-    def fetch_instant_order_status(self, gos_num: str, entry: Dict[str, Any]):
+    def _download_pdf_via_gosuslugi_storage_api(self, app_no: str, target_pdf_path: str) -> bool:
+        """Fast direct PDF download via Gosuslugi Storage API inside the authenticated browser session."""
+        clean_no = re.sub(r"\D", "", str(app_no or ""))
+        if len(clean_no) < 7:
+            return False
+        try:
+            if "gosuslugi.ru" not in (self.page.url or "").lower():
+                return False
+            b64_pdf = self.page.evaluate(
+                """async (orderNo) => {
+                    for (const ver of ["2", "1", "0"]) {
+                        try {
+                            const url = `https://www.gosuslugi.ru/api/storage/v1/files/${orderNo}/${ver}/download?mnemonic=req_preview.pdf&zipWithSign=false`;
+                            const resp = await fetch(url, { credentials: "include" });
+                            if (!resp.ok) continue;
+                            const buf = await resp.arrayBuffer();
+                            if (!buf || buf.byteLength < 1000) continue;
+                            const bytes = new Uint8Array(buf);
+                            if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) continue;
+                            let binary = "";
+                            const chunk = 0x8000;
+                            for (let i = 0; i < bytes.length; i += chunk) {
+                                binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+                            }
+                            return btoa(binary);
+                        } catch (e) {}
+                    }
+                    return "";
+                }""",
+                clean_no,
+            )
+            if b64_pdf and isinstance(b64_pdf, str):
+                import base64
+                raw_bytes = base64.b64decode(b64_pdf)
+                if len(raw_bytes) >= 1000 and raw_bytes[:4] == b"%PDF":
+                    with open(target_pdf_path, "wb") as f_out:
+                        f_out.write(raw_bytes)
+                    logger.info(f"Step 14: Downloaded Gosuslugi receipt PDF via Storage API -> {os.path.basename(target_pdf_path)}")
+                    return True
+        except Exception as e:
+            logger.debug(f"Storage API PDF download note for № {clean_no}: {e}")
+        return False
+
+    def _find_recent_order_no_from_lk_feed(self, worker_label: str) -> str:
+        """Fallback: queries Gosuslugi LK feeds JSON API for the newly submitted labor notification matching worker_label."""
+        tokens = [
+            t.lower().replace("ё", "е")
+            for t in re.split(r"[\s_\-]+", str(worker_label or ""))
+            if len(t) >= 3 and t.lower() not in ("нет", "none", "null")
+        ]
+        try:
+            res = self.page.evaluate(
+                r"""async (nameTokens) => {
+                    try {
+                        const url = 'https://lk.gosuslugi.ru/api/lk/v1/feeds/?pageSize=15&types=ORDER';
+                        const r = await fetch(url, { credentials: 'include' });
+                        if (!r.ok) return '';
+                        const j = await r.json();
+                        const items = j?.items || j?.data?.items || j?.feed || [];
+                        for (const it of items) {
+                            const txt = JSON.stringify(it).toLowerCase().replace(/ё/g, 'е');
+                            if (!txt.includes('трудовой деятельности')) continue;
+                            if (nameTokens.length > 0 && !nameTokens.some(t => txt.includes(t))) continue;
+                            const rawId = String(it?.extId || it?.orderId || it?.number || it?.id || '');
+                            const m = rawId.match(/([789]\d{9}|\d{7,14})/);
+                            if (m) return m[1];
+                        }
+                        return '';
+                    } catch (e) {
+                        return '';
+                    }
+                }""",
+                tokens,
+            )
+            return str(res or "").strip()
+        except Exception:
+            return ""
+
+    def _post_submission_to_pondera_if_enabled(self, entry: Dict[str, Any]):
+        if self.cfg.get("SKIP_CENTRAL_SYNC"):
+            return
+        try:
+            import urllib.request
+            import ssl
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            for api_url in (
+                "https://hr.pondera.network/api/gosuslugi/submissions",
+                "http://localhost:3000/api/gosuslugi/submissions",
+            ):
+                try:
+                    req = urllib.request.Request(
+                        api_url,
+                        data=json.dumps({"records": [entry]}, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json; charset=utf-8"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=3.5, context=ctx if api_url.startswith("https") else None) as _:
+                        break
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def fetch_instant_order_status(self, gos_num: str, entry: Dict[str, Any], target_pdf_path: str = ""):
         """
         Polls Gosuslugi LK orders feed inside the authenticated browser session right after submission
-        (up to 3 fast checks over ~10s) because Gosuslugi now returns instant MVD decisions.
+        (up to 3 fast checks over ~10s) to capture instant MVD decisions (status + rejection detail)
+        and retry downloading the official receipt PDF if it wasn't ready immediately on Step 14.
         """
         clean_no = re.sub(r"\D", "", str(gos_num or ""))
         if len(clean_no) < 7:
             return
         logger.info(f"Step 15: Checking instant Gosuslugi status for № {clean_no}...")
         final_status = ""
+        final_detail = ""
         for attempt in range(3):
             self.page.wait_for_timeout(3500 if attempt > 0 else 2500)
             try:
                 res = self.page.evaluate(
                     """async (appNo) => {
                         try {
-                            const url = `https://lk.gosuslugi.ru/api/lk/v1/feeds/?pageSize=10&q=${encodeURIComponent(appNo)}&types=ORDER,EQUEUE,APPEAL,CLAIM,SIGN`;
+                            const url = `https://lk.gosuslugi.ru/api/lk/v1/feeds/?pageSize=15&q=${encodeURIComponent(appNo)}&types=ORDER,EQUEUE,APPEAL,CLAIM,SIGN`;
                             const r = await fetch(url, { credentials: 'include' });
                             if (!r.ok) return null;
                             const j = await r.json();
                             const items = j?.items || j?.data?.items || j?.feed || [];
                             for (const it of items) {
-                                const idStr = String(it?.id || it?.orderId || it?.number || '');
+                                const idStr = String(it?.extId || it?.orderId || it?.number || it?.id || '');
                                 if (idStr.includes(appNo)) {
-                                    return {
-                                        status: String(it?.statusName || it?.status || it?.subStatus || '').trim(),
-                                        detail: String(it?.statusDescription || it?.description || '').trim(),
-                                    };
+                                    const st = String(it?.statusName || it?.orderStatusName || it?.status || it?.subStatus || '').trim();
+                                    const det = String(it?.statusDescription || it?.subTitle || it?.description || '').trim();
+                                    return { status: st, detail: det };
                                 }
                             }
                             return null;
@@ -2344,85 +2450,125 @@ class GosuslugiDismissalBot:
                 )
                 if isinstance(res, dict) and res.get("status"):
                     st = str(res["status"]).strip()
+                    det = str(res.get("detail") or "").strip()
                     final_status = st
+                    if det:
+                        final_detail = det
                     low = st.lower()
-                    if any(k in low for k in ("оказан", "отказ", "исполнен", "промежуточн", "принят", "зарегистр")):
-                        if any(k in low for k in ("оказан", "отказ", "исполнен")):
-                            break
+                    if any(k in low for k in ("оказан", "отказ", "исполнен", "ошибк")):
+                        break
             except Exception:
                 pass
 
-        if final_status and final_status != entry.get("gosuslugi_status"):
+        # Retry Storage API PDF download if receipt PDF wasn't ready right after submit
+        pdf_ready_name = str(entry.get("pdf_filename") or "").strip()
+        if not pdf_ready_name and target_pdf_path:
+            if self._download_pdf_via_gosuslugi_storage_api(clean_no, target_pdf_path):
+                pdf_ready_name = os.path.basename(target_pdf_path)
+
+        status_changed = bool(final_status and final_status != entry.get("gosuslugi_status"))
+        detail_changed = bool(final_detail and final_detail != entry.get("status_detail"))
+        pdf_added = bool(pdf_ready_name and pdf_ready_name != entry.get("pdf_filename"))
+        if status_changed or detail_changed or pdf_added:
             updated = {
                 **entry,
-                "gosuslugi_status": final_status,
+                "application_no": clean_no,
+                "gosuslugi_status": final_status or entry.get("gosuslugi_status") or "Заявление зарегистрировано",
+                "status_detail": final_detail or entry.get("status_detail") or "",
+                "pdf_filename": pdf_ready_name,
                 "status_checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
-            logger.info(f"Instant Gosuslugi status for № {clean_no}: {final_status}")
+            logger.info(f"Instant Gosuslugi status for № {clean_no}: {updated['gosuslugi_status']} | PDF: {pdf_ready_name or '—'}")
             logger.info(f"APPLICATION_STATUS_UPDATED: {json.dumps(updated, ensure_ascii=False)}")
-            try:
-                import urllib.request
-                import ssl
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                for api_url in (
-                    "https://hr.pondera.network/api/gosuslugi/submissions",
-                    "http://localhost:3000/api/gosuslugi/submissions",
-                ):
-                    try:
-                        req = urllib.request.Request(
-                            api_url,
-                            data=json.dumps({"records": [updated]}, ensure_ascii=False).encode("utf-8"),
-                            headers={"Content-Type": "application/json; charset=utf-8"},
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(req, timeout=3.5, context=ctx if api_url.startswith("https") else None) as _:
-                            break
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+            self._post_submission_to_pondera_if_enabled(updated)
 
     def download_and_rename_receipt_pdf(self, row: Dict[str, Any]):
-        """Downloads the official Gosuslugi receipt PDF and renames it to <Sicil>_<GosuslugiNo>_<WorkerName>_<Type>.pdf."""
+        """Captures the REAL 7-14 digit Gosuslugi application_no, downloads the receipt PDF, and emits registration/status."""
         try:
-            logger.info("Step 14: Checking for Gosuslugi Application Number & PDF Receipt...")
-            self.page.wait_for_timeout(2500)
-
-            gos_num = ""
-            try:
-                body_text = self.page.locator("body").inner_text(timeout=3000)
-                m = re.search(r"№\s*(\d{7,12})", body_text)
-                if m:
-                    gos_num = m.group(1)
-            except Exception:
-                pass
-
-            if not gos_num:
-                m_url = re.search(r"/order/(\d+)", self.page.url)
-                if m_url:
-                    gos_num = m_url.group(1)
-
-            if not gos_num:
-                gos_num = str(row.get("Код") or row.get("Sicil") or int(time.time()))
-
+            logger.info("Step 14: Capturing real Gosuslugi Application Number (Заявка №) & PDF Receipt...")
             sicil = re.sub(r'[\\/*?:"<>|]', "", str(row.get("Sicil") or row.get("Код") or "").strip())
             last_n = str(row.get("Фамилия", "")).strip()
             first_n = str(row.get("Имя", "")).strip()
             worker_label = f"{last_n} {first_n}".strip() if last_n.lower() not in ["нет", "", ".", "-"] else first_n
             worker_label = re.sub(r'[\\/*?:"<>|]', "_", worker_label)
 
+            # Poll up to ~14s for the REAL 7-14 digit Gosuslugi application_no (NEVER fall back to employee Sicil!)
+            gos_num = ""
+            for _poll in range(10):
+                self.page.wait_for_timeout(1400)
+                try:
+                    m_url = re.search(r"/order/(\d{7,14})", self.page.url or "")
+                    if m_url:
+                        gos_num = m_url.group(1)
+                        break
+                except Exception:
+                    pass
+                try:
+                    body_text = self.page.locator("body").inner_text(timeout=2500)
+                    m_body = re.search(r"(?:№|номер(?:ом)?\s*заявлени[яе]?)\s*[:#№]?\s*(\d{7,14})", body_text, re.IGNORECASE)
+                    if m_body:
+                        gos_num = m_body.group(1)
+                        break
+                except Exception:
+                    pass
+                if _poll in (3, 6, 9):
+                    feed_no = self._find_recent_order_no_from_lk_feed(worker_label)
+                    if feed_no and len(re.sub(r"\D", "", feed_no)) >= 7:
+                        gos_num = re.sub(r"\D", "", feed_no)
+                        logger.info(f"Step 14: Found real Gosuslugi № {gos_num} via LK feeds API for {worker_label}.")
+                        break
+
             is_hiring = self.notification_type == "hiring"
             type_suffix = "Прием" if is_hiring else "Увольнение"
             period_val = str(row.get("ДатаПриема" if is_hiring else "ДатаУволь", "")).strip()
 
             downloads_dir = os.path.expandvars(r"%USERPROFILE%\Downloads")
-            if sicil and sicil != gos_num:
-                target_pdf_name = f"{sicil}_{gos_num}_{worker_label}_{type_suffix}.pdf"
+            os.makedirs(downloads_dir, exist_ok=True)
+            target_pdf_name = ""
+            target_pdf_path = ""
+            actual_pdf_name = ""
+
+            if gos_num:
+                if sicil and sicil != gos_num:
+                    target_pdf_name = f"{sicil}_{gos_num}_{worker_label}_{type_suffix}.pdf"
+                else:
+                    target_pdf_name = f"{gos_num}_{worker_label}_{type_suffix}.pdf"
+                target_pdf_path = os.path.join(downloads_dir, target_pdf_name)
+
+                # Tier 1: Direct Storage API download (fast, works even before clicking DOM buttons)
+                if self._download_pdf_via_gosuslugi_storage_api(gos_num, target_pdf_path):
+                    actual_pdf_name = target_pdf_name
+                else:
+                    # Tier 2: Click "Показать все" / "Скачать" on confirmation/order page
+                    try:
+                        show_all = self.page.locator("button:has-text('Показать все'), span:has-text('Показать все'), a:has-text('Показать все')").first
+                        if show_all.count() > 0 and show_all.is_visible():
+                            show_all.click()
+                            self.page.wait_for_timeout(1000)
+                        pdf_btn = self.page.locator(
+                            "a:has-text('Скачать'), button:has-text('Скачать'), "
+                            "a[href*='pdf'], button:has-text('Распечатать'), a:has-text('файлы')"
+                        ).first
+                        if pdf_btn.count() > 0 and pdf_btn.is_visible():
+                            with self.page.expect_download(timeout=12000) as dl_info:
+                                pdf_btn.click()
+                            dl = dl_info.value
+                            dl.save_as(target_pdf_path)
+                            if os.path.exists(target_pdf_path) and os.path.getsize(target_pdf_path) >= 1000:
+                                actual_pdf_name = target_pdf_name
+                                logger.info(f"Saved Gosuslugi receipt PDF via click: {target_pdf_path}")
+                    except Exception:
+                        pass
+
+                    # Tier 3: Fresh req_preview.pdf in Downloads
+                    if not actual_pdf_name:
+                        req_preview = os.path.join(downloads_dir, "req_preview.pdf")
+                        if os.path.exists(req_preview) and (time.time() - os.path.getmtime(req_preview)) < 120:
+                            shutil.copy2(req_preview, target_pdf_path)
+                            actual_pdf_name = target_pdf_name
+                            logger.info(f"Copied req_preview.pdf -> {target_pdf_path}")
             else:
-                target_pdf_name = f"{gos_num}_{worker_label}_{type_suffix}.pdf"
-            target_pdf_path = os.path.join(downloads_dir, target_pdf_name)
+                logger.warning(f"Step 14: Could not capture 7-14 digit Gosuslugi № immediately for {worker_label} — status checker will auto-discover it.")
 
             entry = {
                 "sicil": sicil,
@@ -2433,63 +2579,16 @@ class GosuslugiDismissalBot:
                 "period_code": period_val,
                 "application_no": gos_num,
                 "gosuslugi_status": "Заявление зарегистрировано",
-                "pdf_filename": target_pdf_name,
+                "status_detail": "",
+                "pdf_filename": actual_pdf_name,
                 "submitted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
             logger.info(f"APPLICATION_REGISTERED: {json.dumps(entry, ensure_ascii=False)}")
-            try:
-                import urllib.request
-                import ssl
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                for api_url in (
-                    "https://hr.pondera.network/api/gosuslugi/submissions",
-                    "http://localhost:3000/api/gosuslugi/submissions",
-                ):
-                    try:
-                        req = urllib.request.Request(
-                            api_url,
-                            data=json.dumps({"records": [entry]}, ensure_ascii=False).encode("utf-8"),
-                            headers={"Content-Type": "application/json; charset=utf-8"},
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(req, timeout=3.5, context=ctx if api_url.startswith("https") else None) as _:
-                            break
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+            self._post_submission_to_pondera_if_enabled(entry)
 
-            # Immediately poll Gosuslugi LK feed for instant MVD status decision
-            self.fetch_instant_order_status(gos_num, entry)
-
-            # Click "Показать все" if visible
-            show_all = self.page.locator("button:has-text('Показать все'), span:has-text('Показать все'), a:has-text('Показать все')").first
-            if show_all.count() > 0 and show_all.is_visible():
-                show_all.click()
-                self.page.wait_for_timeout(1200)
-
-            pdf_btn = self.page.locator(
-                "a:has-text('Скачать'), button:has-text('Скачать'), "
-                "a[href*='pdf'], button:has-text('Распечатать'), a:has-text('файлы')"
-            ).first
-
-            if pdf_btn.count() > 0 and pdf_btn.is_visible():
-                try:
-                    with self.page.expect_download(timeout=12000) as dl_info:
-                        pdf_btn.click()
-                    dl = dl_info.value
-                    dl.save_as(target_pdf_path)
-                    logger.info(f"Saved Gosuslugi Dismissal PDF receipt: {target_pdf_path}")
-                    return
-                except Exception:
-                    pass
-
-            req_preview = os.path.join(downloads_dir, "req_preview.pdf")
-            if os.path.exists(req_preview) and (time.time() - os.path.getmtime(req_preview)) < 120:
-                shutil.copy2(req_preview, target_pdf_path)
-                logger.info(f"Copied req_preview.pdf -> {target_pdf_path}")
+            # Immediately poll Gosuslugi LK feed for instant MVD status decision (and retry PDF if not downloaded yet)
+            if gos_num:
+                self.fetch_instant_order_status(gos_num, entry, target_pdf_path=target_pdf_path)
         except Exception as e:
             logger.warning(f"PDF receipt download note: {e}")
 

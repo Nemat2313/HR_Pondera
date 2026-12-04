@@ -1443,13 +1443,14 @@ def download_missing_pdf_for_order(
     sicil: str,
     worker_name: str,
     period_code: str,
+    notification_type: str = "",
 ) -> str:
     """
     Checks if a PDF for `app_no` already exists in ~/Downloads.
-    If not, opens https://lk.gosuslugi.ru/order/<feed_id>, expands 'Показать историю',
+    If not, downloads via Gosuslugi Storage API or opens https://lk.gosuslugi.ru/order/<feed_id>,
     clicks 'Скачать' next to 'req_preview', renames the file to:
-      <Sicil>_<AppNo>_<CleanWorkerName>_<Period>.pdf
-    and uploads a copy to the central backend (/api/gosuslugi/pdf).
+      <Sicil>_<AppNo>_<CleanWorkerName>_<Suffix>.pdf
+    and uploads a copy to the central backend (/api/gosuslugi/pdf) when enabled.
     """
     downloads_dir = Path.home() / "Downloads"
     downloads_dir.mkdir(parents=True, exist_ok=True)
@@ -1459,9 +1460,17 @@ def download_missing_pdf_for_order(
 
     clean_name = clean_worker_name_for_pdf(worker_name)
     clean_sicil = re.sub(r'[<>:"/\\|?*]+', "", str(sicil or "").strip())
-    clean_period = str(period_code or "2026-3").strip() or "2026-3"
-    if not re.match(r"^20\d{2}-[1-4]$", clean_period):
-        clean_period = "2026-3"
+    nt_low = str(notification_type or "").strip().lower()
+    if nt_low == "hiring":
+        clean_period = "Прием"
+    elif nt_low == "dismissal":
+        clean_period = "Увольнение"
+    elif nt_low == "registration":
+        clean_period = "Регистрация"
+    else:
+        clean_period = str(period_code or "2026-3").strip() or "2026-3"
+        if not re.match(r"^20\d{2}-[1-4]$", clean_period):
+            clean_period = "2026-3"
 
     target_filename = (
         f"{clean_sicil}_{clean_no}_{clean_name}_{clean_period}.pdf"
@@ -1843,9 +1852,17 @@ def download_missing_pdf_for_order(
 
     clean_name = clean_worker_name_for_pdf(worker_name)
     clean_sicil = re.sub(r'[<>:"/\\|?*]+', "", str(sicil or "").strip())
-    clean_period = str(period_code or "2026-3").strip() or "2026-3"
-    if not re.match(r"^20\d{2}-[1-4]$", clean_period):
-        clean_period = "2026-3"
+    nt_low = str(notification_type or "").strip().lower()
+    if nt_low == "hiring":
+        clean_period = "Прием"
+    elif nt_low == "dismissal":
+        clean_period = "Увольнение"
+    elif nt_low == "registration":
+        clean_period = "Регистрация"
+    else:
+        clean_period = str(period_code or "2026-3").strip() or "2026-3"
+        if not re.match(r"^20\d{2}-[1-4]$", clean_period):
+            clean_period = "2026-3"
 
     new_filename = f"{clean_sicil}_{clean_no}_{clean_name}_{clean_period}.pdf" if clean_sicil else f"{clean_no}_{clean_name}_{clean_period}.pdf"
     new_filepath = downloads_dir / new_filename
@@ -1861,6 +1878,9 @@ def download_missing_pdf_for_order(
         return downloaded_path.name
 
 
+SKIP_PONDERA_CENTRAL_SYNC = False
+
+
 def upload_pdf_to_central_server(
     pdf_path: Path,
     app_no: str,
@@ -1869,6 +1889,8 @@ def upload_pdf_to_central_server(
     is_screenshot: bool = False,
 ):
     """Uploads the downloaded PDF receipt or A4 status screenshot directly to Pondera HR Central Server (/api/gosuslugi/pdf)."""
+    if SKIP_PONDERA_CENTRAL_SYNC:
+        return
     try:
         if not pdf_path or not pdf_path.exists():
             return
@@ -2467,7 +2489,7 @@ def fetch_central_master_list_records() -> List[Dict[str, Any]]:
 
 def sync_updates_to_pondera_api(updates: List[Dict[str, Any]]):
     """Pushes updated application statuses to Pondera HR Central Server & Local Next.js API (/api/gosuslugi/submissions)."""
-    if not updates:
+    if SKIP_PONDERA_CENTRAL_SYNC or not updates:
         return
     import urllib.request
     import ssl
@@ -2527,17 +2549,19 @@ def update_local_applications_ledger(updates: List[Dict[str, Any]]):
         by_key = {}
         for idx, it in enumerate(existing_list):
             s = str(it.get("sicil") or it.get("sicil_no") or "").strip()
+            nt = str(it.get("notification_type") or "").strip().lower()
             p = str(it.get("period_code") or "2026-3").strip()
             if s:
-                by_key[(s, p)] = idx
+                by_key[(s, nt, p)] = idx
         for up in updates:
             s = str(up.get("sicil") or up.get("sicil_no") or "").strip()
+            nt = str(up.get("notification_type") or "").strip().lower()
             p = str(up.get("period_code") or "2026-3").strip()
-            if s and (s, p) in by_key:
-                existing_list[by_key[(s, p)]] = {**existing_list[by_key[(s, p)]], **up}
+            if s and (s, nt, p) in by_key:
+                existing_list[by_key[(s, nt, p)]] = {**existing_list[by_key[(s, nt, p)]], **up}
             else:
                 if s:
-                    by_key[(s, p)] = len(existing_list)
+                    by_key[(s, nt, p)] = len(existing_list)
                 existing_list.append(up)
         with open(ledger_path, "w", encoding="utf-8") as lf:
             json.dump(existing_list, lf, ensure_ascii=False, indent=2)
@@ -2691,15 +2715,38 @@ def run_fast_json_status_sync_on_page(
             prevent_windows_sleep()
             wait_if_paused_or_logged_out(page, return_to_orders=True)
             raw_app_no = str(rec.get("application_no") or "").strip()
-            app_no = raw_app_no if raw_app_no.isdigit() else ""
+            # Real Gosuslugi order numbers have 7-14 digits; shorter values (e.g. legacy 5-digit sicil) trigger auto-discovery
+            app_no = raw_app_no if (raw_app_no.isdigit() and len(raw_app_no) >= 7) else ""
             sicil = str(rec.get("sicil") or rec.get("sicil_no") or "").strip()
             worker_name = str(rec.get("worker_name") or "").strip()
+            notif_type = str(rec.get("notification_type") or "").strip().lower()
             prev_status = str(rec.get("gosuslugi_status") or "").strip()
             submitted_at = str(rec.get("submitted_at") or "").strip()
             prev_pdf_file = str(rec.get("pdf_filename") or "").strip()
 
             if app_no and is_superseded_or_archived_order(app_no, prev_status, submitted_at):
                 app_no = ""
+
+            # Auto-discover real 10-digit Gosuslugi application_no by matching worker_name in bulk_orders when missing/invalid!
+            if not app_no and worker_name and bulk_orders:
+                sorted_bulk = sorted(
+                    bulk_orders.values(),
+                    key=lambda x: int(x["application_no"]) if str(x.get("application_no") or "").isdigit() else 0,
+                    reverse=True,
+                )
+                for b_ord in sorted_bulk:
+                    b_no = str(b_ord.get("application_no") or "").strip()
+                    if not b_no or len(b_no) < 7:
+                        continue
+                    if b_no in assigned_app_nos_to_sicil and assigned_app_nos_to_sicil[b_no] != sicil:
+                        continue
+                    if not is_valid_labor_notification_order(b_ord):
+                        continue
+                    cit_txt = str(b_ord.get("citizen_name") or "").strip()
+                    if cit_txt and does_citizen_match_worker_name(cit_txt, worker_name):
+                        app_no = b_no
+                        logger.info(f"  [AUTO-LINK] Найден реальный № {app_no} на Госуслугах для {worker_name} (Сиджил: {sicil})!")
+                        break
 
             if not app_no:
                 continue
@@ -2748,6 +2795,7 @@ def run_fast_json_status_sync_on_page(
                     sicil=sicil,
                     worker_name=worker_name,
                     period_code=str(rec.get("period_code") or "2026-3"),
+                    notification_type=notif_type,
                 )
                 if fast_dl:
                     prev_st_pdf_fast = str(rec.get("status_pdf_filename") or rec.get("statusPdfFilename") or "").strip()
@@ -2874,9 +2922,23 @@ def run_fast_json_status_sync_on_page(
                         sicil=sicil,
                         worker_name=worker_name or matched_order.get("citizen_name") or "",
                         period_code=str(rec.get("period_code") or "2026-3"),
+                        notification_type=notif_type,
                     )
                     if dl_receipt_file:
                         prev_pdf = dl_receipt_file
+            elif not prev_pdf and notif_type in ("hiring", "dismissal", "registration"):
+                # Even during fast status check for Hiring/Dismissal, grab receipt PDF via direct Storage API (~0.2s)
+                dl_receipt_file = download_missing_pdf_for_order(
+                    page=page,
+                    feed_id="",
+                    app_no=final_app_no,
+                    sicil=sicil,
+                    worker_name=worker_name or matched_order.get("citizen_name") or "",
+                    period_code=str(rec.get("period_code") or ""),
+                    notification_type=notif_type,
+                )
+                if dl_receipt_file:
+                    prev_pdf = dl_receipt_file
 
             gosuslugi_event_dt = parse_gosuslugi_datetime(
                 str(matched_order.get("order_date") or ""),
@@ -2988,10 +3050,41 @@ def main():
     parser.add_argument("--single-search", action="store_true", help="Enable manual one-by-one status search by application_no on lk.gosuslugi.ru/orders")
     parser.add_argument("--search-scope", default="pending_only", choices=["pending_only", "all_from_start"], help="Scope for manual one-by-one search: pending_only or all_from_start")
     parser.add_argument("--capture-screenshots", action="store_true", help="Capture A4-cropped screenshot of status on Gosuslugi and upload to system")
+    parser.add_argument("--skip-central-merge", action="store_true", help="Check only the passed --json records without merging Pondera VKS master list")
+    parser.add_argument("--skip-central-sync", action="store_true", help="Do not push updates/PDFs to Pondera central server (used by Powerise)")
     args = parser.parse_args()
 
-    # 1. Always fetch the authoritative Central Master List FIRST so CENTRAL_ARCHIVED_APP_NOS and central statuses are loaded!
-    central_records = fetch_central_master_list_records()
+    global SKIP_PONDERA_CENTRAL_SYNC
+    if args.skip_central_sync:
+        SKIP_PONDERA_CENTRAL_SYNC = True
+
+    records: List[Dict[str, Any]] = []
+    if args.json and os.path.exists(args.json):
+        try:
+            with open(args.json, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list) and len(data) > 0:
+                records = [
+                    r for r in data
+                    if isinstance(r, dict)
+                    and not is_superseded_or_archived_order(
+                        str(r.get("application_no") or "").strip(),
+                        str(r.get("gosuslugi_status") or "").strip(),
+                        str(r.get("submitted_at") or "").strip(),
+                    )
+                ]
+                logger.info(f"Loaded {len(records)} records from {args.json}")
+        except Exception as e:
+            logger.warning(f"Could not read {args.json}: {e}")
+
+    has_non_vks_queue = any(
+        str(r.get("notification_type") or "").strip().lower() in ("hiring", "dismissal", "registration")
+        for r in records
+    )
+    should_merge_central = (not args.skip_central_merge) and (not has_non_vks_queue)
+
+    # 1. Fetch the authoritative Central Master List ONLY for Pondera VKS runs (never mix VKS rows into Hiring/Dismissal/Powerise queues!)
+    central_records = fetch_central_master_list_records() if should_merge_central else []
 
     # Clean up local gosuslugi_applications.json if it contains any archived or Oct 21 morning outage refused application_no
     local_ledger_path = os.path.join(CURRENT_DIR, "gosuslugi_applications.json")
@@ -3019,25 +3112,6 @@ def main():
                     )
         except Exception:
             pass
-
-    records: List[Dict[str, Any]] = []
-    if args.json and os.path.exists(args.json):
-        try:
-            with open(args.json, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list) and len(data) > 0:
-                records = [
-                    r for r in data
-                    if isinstance(r, dict)
-                    and not is_superseded_or_archived_order(
-                        str(r.get("application_no") or "").strip(),
-                        str(r.get("gosuslugi_status") or "").strip(),
-                        str(r.get("submitted_at") or "").strip(),
-                    )
-                ]
-                logger.info(f"Loaded {len(records)} records from {args.json}")
-        except Exception as e:
-            logger.warning(f"Could not read {args.json}: {e}")
 
     def _sanitize_pdf_for_app(fn_val: str, target_app: str) -> str:
         fn_s = str(fn_val or "").strip()

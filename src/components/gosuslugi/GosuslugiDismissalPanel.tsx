@@ -29,6 +29,8 @@ import {
   Activity,
   ShieldAlert,
   UserMinus,
+  RefreshCw,
+  FileText,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -405,6 +407,36 @@ export default function GosuslugiDismissalPanel({
   const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [queueFilter, setQueueFilter] = useState<QueueFilterMode>('all');
   const [isLoadingDb, setIsLoadingDb] = useState(false);
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [serverSubmissions, setServerSubmissions] = useState<Record<string, any>>({});
+
+  const fetchServerSubmissions = async () => {
+    try {
+      const res = await fetch(`/api/gosuslugi/submissions?type=${encodeURIComponent(notificationMode)}`);
+      const json = await res.json();
+      const list = Array.isArray(json?.records) ? json.records : Array.isArray(json?.submissions) ? json.submissions : [];
+      const map: Record<string, any> = {};
+      for (const item of list) {
+        const k = String(item?.sicil_no || item?.sicil || '').trim();
+        if (k) map[k] = item;
+      }
+      setServerSubmissions(map);
+    } catch {
+      // ignore transient network errors
+    }
+  };
+
+  useEffect(() => {
+    fetchServerSubmissions();
+  }, [notificationMode]);
+
+  const prevBridgeRunningRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (prevBridgeRunningRef.current && !bridgeStatus.running) {
+      fetchServerSubmissions();
+    }
+    prevBridgeRunningRef.current = Boolean(bridgeStatus.running);
+  }, [bridgeStatus.running, notificationMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,7 +518,7 @@ export default function GosuslugiDismissalPanel({
     return diff >= -86400 * 1000 && diff <= maxDiffMs;
   };
 
-  // Sync live status & instant Gosuslugi MVD response from bridgeStatus
+  // Sync saved server submissions + live Gosuslugi MVD response from bridgeStatus
   const syncedWorkers = useMemo(() => {
     const rawSubs = bridgeStatus.submissions;
     const subs = Array.isArray(rawSubs)
@@ -494,7 +526,7 @@ export default function GosuslugiDismissalPanel({
       : rawSubs && typeof rawSubs === 'object'
       ? Object.values(rawSubs)
       : [];
-    const subBySicil = new Map<string, { application_no?: string; gosuslugi_status?: string }>();
+    const subBySicil = new Map<string, any>();
     for (const s of subs) {
       const sType = String(s.notification_type || '').toLowerCase();
       if (sType && sType !== notificationMode) continue;
@@ -504,11 +536,31 @@ export default function GosuslugiDismissalPanel({
 
     return workers.map((w) => {
       const codeKey = w.code || w.sicil;
-      const liveSub = subBySicil.get(w.sicil) || subBySicil.get(codeKey);
-      const livePatch = liveSub
+      const srvSub = serverSubmissions[w.sicil] || serverSubmissions[codeKey] || null;
+      const liveSub = subBySicil.get(w.sicil) || subBySicil.get(codeKey) || null;
+      const pickBestAppNo = (...vals: Array<string | undefined | null>) => {
+        for (const v of vals) {
+          const s = String(v || '').trim();
+          if (/^\d{7,14}$/.test(s)) return s;
+        }
+        for (const v of vals) {
+          const s = String(v || '').trim();
+          if (s) return s;
+        }
+        return '';
+      };
+      const mergedSub = liveSub || srvSub;
+      const livePatch = mergedSub
         ? {
-            applicationNo: liveSub.application_no || w.applicationNo,
-            gosuslugiStatus: liveSub.gosuslugi_status || w.gosuslugiStatus,
+            applicationNo: pickBestAppNo(liveSub?.application_no, srvSub?.application_no, w.applicationNo),
+            gosuslugiStatus: liveSub?.gosuslugi_status || srvSub?.gosuslugi_status || w.gosuslugiStatus,
+            statusDetail: liveSub?.status_detail || srvSub?.status_detail || w.statusDetail || '',
+            pdfFilename: liveSub?.pdf_filename || srvSub?.pdf_filename || w.pdfFilename || '',
+            statusPdfFilename:
+              liveSub?.status_pdf_filename || srvSub?.status_pdf_filename || w.statusPdfFilename || '',
+            submittedAt: liveSub?.submitted_at || srvSub?.submitted_at || w.submittedAt || '',
+            checkedAt: liveSub?.checked_at || srvSub?.checked_at || w.checkedAt || '',
+            status: 'success' as const,
             alreadyNotified: true,
           }
         : {};
@@ -539,9 +591,9 @@ export default function GosuslugiDismissalPanel({
       if (isCurrent) {
         return { ...w, ...livePatch, status: 'processing' as const };
       }
-      return liveSub ? { ...w, ...livePatch } : w;
+      return mergedSub ? { ...w, ...livePatch } : w;
     });
-  }, [workers, bridgeStatus, notificationMode]);
+  }, [workers, bridgeStatus, serverSubmissions, notificationMode]);
 
   const validationMap = useMemo(() => {
     const map: Record<string, DismissalValidationResult> = {};
@@ -1080,6 +1132,83 @@ export default function GosuslugiDismissalPanel({
     }
   };
 
+  const handleCheckStatuses = async (
+    captureScreenshots: boolean,
+    singleWorker?: GosuslugiDismissalWorkerRecord
+  ) => {
+    if (bridgeStatus.status !== 'online') {
+      onShowAgentGuide();
+      showNotice(
+        'error',
+        lang === 'ru'
+          ? 'Локальный RPA агент (порт 8088) не запущен!'
+          : 'Yerel RPA Ajanı (Port 8088) kapalı!'
+      );
+      return;
+    }
+    const targetList = singleWorker
+      ? [singleWorker]
+      : syncedWorkers.filter(
+          (w) => Boolean(w.applicationNo) || w.status === 'success' || w.alreadyNotified
+        );
+    if (targetList.length === 0) {
+      showNotice(
+        'info',
+        lang === 'ru'
+          ? 'Нет отправленных заявлений для проверки статуса.'
+          : 'Statüsü sorgulanacak gönderilmiş başvuru bulunamadı.'
+      );
+      return;
+    }
+    setIsCheckingStatus(true);
+    try {
+      const checkRecords = targetList.map((w) => ({
+        sicil: w.sicil,
+        sicil_no: w.sicil,
+        worker_name: `${w.lastName && w.lastName !== '.' ? w.lastName : ''} ${w.firstName}`.trim(),
+        application_no: w.applicationNo || '',
+        notification_type: notificationMode,
+        period_code: isHiring ? w.hireDate || '' : w.dismissalDate || '',
+        gosuslugi_status: w.gosuslugiStatus || 'Заявление зарегистрировано',
+        pdf_filename: w.pdfFilename || '',
+        status_pdf_filename: w.statusPdfFilename || '',
+        submitted_at: w.submittedAt || '',
+      }));
+      const res = await fetch(`${activeBridgeUrl}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: captureScreenshots || singleWorker ? 'check_status_single' : 'check_status_fast',
+          search_scope: singleWorker ? 'all_from_start' : 'pending_only',
+          capture_screenshots: captureScreenshots,
+          skip_central_merge: true,
+          records: checkRecords,
+        }),
+      });
+      if (res.ok) {
+        showNotice(
+          'success',
+          lang === 'ru'
+            ? `Запущена проверка статусов и PDF для ${checkRecords.length} заявл.!`
+            : `${checkRecords.length} başvuru için statü ve PDF sorgulaması başlatıldı!`
+        );
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showNotice('error', err.error || 'Statü sorgulaması başlatılamadı.');
+      }
+    } catch {
+      onShowAgentGuide();
+      showNotice(
+        'error',
+        lang === 'ru'
+          ? 'Ошибка связи с RPA мостом (порт 8088).'
+          : 'RPA Köprüsü (8088) bağlantı hatası.'
+      );
+    } finally {
+      setIsCheckingStatus(false);
+    }
+  };
+
   const handleStopRobot = async () => {
     if (isStoppingRobot) return;
     setIsStoppingRobot(true);
@@ -1333,22 +1462,50 @@ export default function GosuslugiDismissalPanel({
                 </button>
               </>
             ) : (
-              <button
-                onClick={() => handleStartRobot(0)}
-                disabled={isStartingRobot || selectedValidCount === 0}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold shadow-md transition-all cursor-pointer disabled:opacity-50"
-              >
-                {isStartingRobot ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Play className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {lang === 'ru'
-                    ? `2. Запустить робот (${selectedValidCount} чел.)`
-                    : `2. Robotu Başlat (${selectedValidCount} Kişi)`}
-                </span>
-              </button>
+              <>
+                <button
+                  onClick={() => handleCheckStatuses(false)}
+                  disabled={isCheckingStatus || bridgeStatus.running || (sentCount === 0 && alreadyNotifiedCount === 0)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/70 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-xs font-bold transition-all cursor-pointer disabled:opacity-45"
+                  title={
+                    lang === 'ru'
+                      ? 'Проверить актуальные статусы на Госуслугах и скачать недостающие PDF'
+                      : 'Gosuslugi üzerinden güncel statüleri sorgula ve eksik PDF dosyalarını indir'
+                  }
+                >
+                  {isCheckingStatus ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  <span>{lang === 'ru' ? 'Статусы' : 'Statü Sorgula'}</span>
+                </button>
+                <button
+                  onClick={() => handleCheckStatuses(true)}
+                  disabled={isCheckingStatus || bridgeStatus.running || (sentCount === 0 && alreadyNotifiedCount === 0)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 text-violet-800 dark:text-violet-200 border border-violet-200 dark:border-violet-800 text-xs font-bold transition-all cursor-pointer disabled:opacity-45"
+                  title={
+                    lang === 'ru'
+                      ? 'Проверить статусы + скачать PDF квитанции и скриншот статуса A4 на сервер'
+                      : 'Statü sorgula + PDF dekont ve A4 durum ekran görüntüsünü sunucuya kaydet'
+                  }
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Статусы + PDF/A4' : 'Statü + PDF/A4'}</span>
+                </button>
+                <button
+                  onClick={() => handleStartRobot(0)}
+                  disabled={isStartingRobot || selectedValidCount === 0}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isStartingRobot ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {lang === 'ru'
+                      ? `2. Запустить робот (${selectedValidCount} чел.)`
+                      : `2. Robotu Başlat (${selectedValidCount} Kişi)`}
+                  </span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1801,30 +1958,82 @@ export default function GosuslugiDismissalPanel({
                               <Loader2 className="w-3 h-3 animate-spin" />
                               {lang === 'ru' ? 'В процессе...' : 'İşleniyor...'}
                             </span>
-                          ) : w.status === 'success' ? (
-                            <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">
-                                <CheckCircle2 className="w-3 h-3" />
-                                {lang === 'ru' ? 'Отправлено' : 'Gönderildi'}
-                              </span>
-                              {w.notificationInfo && (
-                                <p className="text-[10px] text-emerald-700 dark:text-emerald-300 font-medium truncate max-w-[185px]" title={w.notificationInfo}>
-                                  {w.notificationInfo}
-                                </p>
-                              )}
-                            </div>
-                          ) : w.alreadyNotified ? (
-                            <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
-                                <ShieldCheck className="w-3 h-3" />
-                                {lang === 'ru' ? 'Уведомление подано' : 'Bildirimi Yapılmış'}
-                              </span>
-                              {w.notificationInfo && (
-                                <p className="text-[10px] text-indigo-700 dark:text-indigo-300 font-medium truncate max-w-[185px]" title={w.notificationInfo}>
-                                  {w.notificationInfo}
-                                </p>
-                              )}
-                            </div>
+                          ) : w.status === 'success' || w.alreadyNotified || w.applicationNo ? (
+                            (() => {
+                              const stLow = String(w.gosuslugiStatus || '').toLowerCase();
+                              const isApproved = stLow.includes('оказан') || stLow.includes('исполнен');
+                              const isRejected = stLow.includes('отказ') || stLow.includes('ошибк');
+                              const badgeCls = isApproved
+                                ? 'bg-emerald-600 text-white'
+                                : isRejected
+                                ? 'bg-rose-600 text-white'
+                                : 'bg-sky-600 text-white';
+                              const label =
+                                w.gosuslugiStatus ||
+                                (w.status === 'success'
+                                  ? lang === 'ru'
+                                    ? 'Отправлено'
+                                    : 'Gönderildi'
+                                  : lang === 'ru'
+                                  ? 'Уведомление подано'
+                                  : 'Bildirimi Yapılmış');
+                              return (
+                                <div className="space-y-1">
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
+                                    {isRejected ? <AlertCircle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                                    {label}
+                                  </span>
+                                  {w.applicationNo && (
+                                    <div className="text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300">
+                                      № {w.applicationNo}
+                                    </div>
+                                  )}
+                                  {w.statusDetail && (
+                                    <p
+                                      className={`text-[10px] font-medium truncate max-w-[195px] ${
+                                        isRejected ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                      title={w.statusDetail}
+                                    >
+                                      {w.statusDetail}
+                                    </p>
+                                  )}
+                                  {(w.pdfFilename || w.statusPdfFilename) && (
+                                    <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                      {w.pdfFilename && (
+                                        <a
+                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.pdfFilename)}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold"
+                                          title={w.pdfFilename}
+                                        >
+                                          <FileText className="w-2.5 h-2.5" />
+                                          PDF
+                                        </a>
+                                      )}
+                                      {w.statusPdfFilename && (
+                                        <a
+                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.statusPdfFilename)}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 hover:bg-violet-200 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200 text-[10px] font-bold"
+                                          title={w.statusPdfFilename}
+                                        >
+                                          <FileText className="w-2.5 h-2.5" />
+                                          A4
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+                                  {w.notificationInfo && !w.applicationNo && (
+                                    <p className="text-[10px] text-indigo-700 dark:text-indigo-300 font-medium truncate max-w-[185px]" title={w.notificationInfo}>
+                                      {w.notificationInfo}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()
                           ) : v?.isValid ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                               <CheckCircle2 className="w-3 h-3" />
@@ -1983,6 +2192,16 @@ export default function GosuslugiDismissalPanel({
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
+                            {(w.status === 'success' || w.alreadyNotified || w.applicationNo) && (
+                              <button
+                                onClick={() => handleCheckStatuses(true, w)}
+                                disabled={bridgeStatus.running || isCheckingStatus}
+                                className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-40 cursor-pointer"
+                                title={lang === 'ru' ? 'Проверить статус и скачать PDF для этой заявки' : 'Bu başvuru için statü sorgula ve PDF indir'}
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               onClick={() => handleStartRobot(1, w)}
                               disabled={bridgeStatus.running || !v?.isValid}

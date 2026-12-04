@@ -36,6 +36,11 @@ export interface GosuslugiDismissalWorkerRecord {
   notificationInfo?: string;
   applicationNo?: string;
   gosuslugiStatus?: string;
+  statusDetail?: string;
+  pdfFilename?: string;
+  statusPdfFilename?: string;
+  submittedAt?: string;
+  checkedAt?: string;
   exitReason?: string;
   projectName?: string;
   zupDepartment?: string;

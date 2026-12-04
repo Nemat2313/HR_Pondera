@@ -470,6 +470,7 @@ class RPAState:
     last_json_status_sync_ts = 0.0
     mvd_cooldown_until = 0.0
     mvd_cooldown_message = None
+    skip_central_sync = False
 
     @classmethod
     def upsert_submission(cls, entry: dict, sync_central: bool = True, save_ledger: bool = True):
@@ -477,6 +478,7 @@ class RPAState:
             return
         app_no = str(entry.get("application_no") or "").strip()
         sicil = str(entry.get("sicil") or entry.get("sicil_no") or "").strip()
+        notif_type = str(entry.get("notification_type") or entry.get("mode") or "").strip().lower()
         st = str(entry.get("gosuslugi_status") or "").strip()
         if not app_no and is_browser_closed_error_text(st):
             return
@@ -484,8 +486,8 @@ class RPAState:
             return
         if is_outage_or_archived_app(app_no, st):
             return
-        # Guard against multi-computer / cross-worker application_no collision
-        if app_no:
+        # Guard against multi-computer / cross-worker application_no collision (only for real 7+ digit Gosuslugi numbers)
+        if app_no and len(app_no) >= 7:
             for existing in cls.submissions:
                 ex_app = str(existing.get("application_no") or "").strip()
                 ex_sicil = str(existing.get("sicil") or existing.get("sicil_no") or "").strip()
@@ -496,7 +498,17 @@ class RPAState:
         for idx, existing in enumerate(cls.submissions):
             ex_app = str(existing.get("application_no") or "").strip()
             ex_sicil = str(existing.get("sicil") or existing.get("sicil_no") or "").strip()
-            if (app_no and ex_app == app_no) or (sicil and ex_sicil == sicil and str(existing.get("period_code") or "") == str(entry.get("period_code") or "")):
+            ex_type = str(existing.get("notification_type") or existing.get("mode") or "").strip().lower()
+            same_type = (not notif_type or not ex_type or notif_type == ex_type)
+            if (app_no and len(app_no) >= 7 and ex_app == app_no) or (
+                sicil
+                and ex_sicil == sicil
+                and same_type
+                and (
+                    notif_type in ("hiring", "dismissal", "registration")
+                    or str(existing.get("period_code") or "") == str(entry.get("period_code") or "")
+                )
+            ):
                 ex_st = str(existing.get("gosuslugi_status") or "").strip()
                 ex_sub_at = str(existing.get("submitted_at") or "").strip()
                 in_sub_at = str(entry.get("submitted_at") or "").strip()
@@ -561,7 +573,7 @@ class RPAState:
             cls.submissions.append(entry)
         if save_ledger:
             save_applications_ledger(cls.submissions)
-        if sync_central:
+        if sync_central and not cls.skip_central_sync:
             sync_submission_to_central_server_async(entry)
             if entry.get("pdf_filename") or entry.get("status_pdf_filename"):
                 upload_pdf_to_central_server_async(entry)
@@ -850,6 +862,7 @@ def run_robot_worker(
     config_file: str = "",
     search_scope: str = "pending_only",
     capture_screenshots: bool = False,
+    skip_central_merge: bool = False,
 ):
     for sig_f in (PAUSE_SIGNAL_FILE, MANUAL_CONTINUE_SIGNAL):
         if os.path.exists(sig_f):
@@ -886,7 +899,11 @@ def run_robot_worker(
         cmd.extend(["--task", mode])
 
     if mode == "check_status_fast":
-        cmd.extend(["--status-only", "--single-search", "--search-scope", "pending_only", "--max-pages", "60"])
+        if json_file and os.path.exists(json_file):
+            cmd.extend(["--json", json_file])
+        cmd.extend(["--status-only", "--single-search", "--search-scope", search_scope, "--max-pages", "60"])
+        if capture_screenshots:
+            cmd.append("--capture-screenshots")
     elif mode == "check_status_single":
         if json_file and os.path.exists(json_file):
             cmd.extend(["--json", json_file])
@@ -897,6 +914,11 @@ def run_robot_worker(
         cmd.extend(["--json", json_file])
     elif mode != "check_status":
         cmd.extend(["--sheet", sheet])
+
+    if mode in ("check_status", "check_status_fast", "check_status_single") and (skip_central_merge or RPAState.skip_central_sync):
+        cmd.append("--skip-central-merge")
+    if mode in ("check_status", "check_status_fast", "check_status_single") and RPAState.skip_central_sync:
+        cmd.append("--skip-central-sync")
 
     if config_file and os.path.exists(config_file) and mode not in ("check_status", "check_status_fast", "check_status_single"):
         cmd.extend(["--config-json", config_file])
@@ -1243,11 +1265,15 @@ class RPABridgeHandler(BaseHTTPRequestHandler):
             self._send_json(200 if ok else 500, {"success": ok}, ensure_ascii=True)
 
         elif parsed.path == "/scan-pdfs":
+            req_origin = (self.headers.get("Origin") or "").lower()
+            is_powerise_scan = ("powerise.ru" in req_origin) or bool(payload.get("skip_central_sync")) or RPAState.skip_central_sync
             discovered = scan_downloads_pdfs()
             for d in discovered:
                 RPAState.upsert_submission(d)
-                upload_pdf_to_central_server_async(d)
-            sync_all_local_submissions_to_central_async()
+                if not is_powerise_scan:
+                    upload_pdf_to_central_server_async(d)
+            if not is_powerise_scan:
+                sync_all_local_submissions_to_central_async()
             RPAState.add_log(f"Просканирована папка Загрузки: найдено {len(discovered)} PDF-квитанций Госуслуг.")
             self._send_json(200, {"success": True, "discovered": discovered, "submissions": RPAState.submissions}, ensure_ascii=False)
 
@@ -1291,13 +1317,24 @@ class RPABridgeHandler(BaseHTTPRequestHandler):
 
             RPAState.reset_stats()
             kill_orphan_robot_processes()
+            req_origin = (self.headers.get("Origin") or "").lower()
+            is_powerise_caller = ("powerise.ru" in req_origin) or bool(payload.get("skip_central_sync"))
+            RPAState.skip_central_sync = is_powerise_caller
             mode = str(payload.get("mode", "vks"))
             limit = int(payload.get("limit", 0))
             sheet = str(payload.get("sheet", "Sheet1"))
             records = payload.get("records")
-            config_overrides = payload.get("config")
+            config_overrides = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+            if is_powerise_caller:
+                config_overrides = {**config_overrides, "SKIP_CENTRAL_SYNC": True}
             search_scope = str(payload.get("search_scope") or "pending_only")
             capture_screenshots = bool(payload.get("capture_screenshots"))
+            has_non_vks_records = isinstance(records, list) and any(
+                isinstance(r, dict)
+                and str(r.get("notification_type") or "").lower() in ("hiring", "dismissal", "registration")
+                for r in records
+            )
+            skip_central_merge = bool(payload.get("skip_central_merge")) or is_powerise_caller or has_non_vks_records
             json_file = ""
             config_file = ""
 
@@ -1313,7 +1350,7 @@ class RPABridgeHandler(BaseHTTPRequestHandler):
             elif mode in ("inn_check", "snils_check", "inn_zayavka_1", "inn_zayavka_2", "inn_zayavka_status"):
                 queue_filename = "active_inn_snils_queue.json"
                 cfg_filename = "active_inn_snils_config.json"
-            elif mode in ("check_status", "check_status_single"):
+            elif mode in ("check_status", "check_status_fast", "check_status_single"):
                 queue_filename = "active_status_check_queue.json"
                 cfg_filename = "active_status_check_config.json"
             else:
@@ -1382,7 +1419,7 @@ class RPABridgeHandler(BaseHTTPRequestHandler):
 
             t = threading.Thread(
                 target=run_robot_worker,
-                args=(mode, limit, sheet, json_file, config_file, search_scope, capture_screenshots),
+                args=(mode, limit, sheet, json_file, config_file, search_scope, capture_screenshots, skip_central_merge),
                 daemon=True
             )
             RPAState.thread = t
