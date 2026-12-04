@@ -59,37 +59,37 @@ interface BridgeStatus {
   completed_codes?: string[];
   error_codes?: string[];
   submissions?:
-    | Array<{
-        sicil?: string;
-        sicil_no?: string;
-        notification_type?: string;
-        application_no?: string;
-        gosuslugi_status?: string;
-        pdf_filename?: string;
-      }>
-    | Record<
-        string,
-        {
-          sicil?: string;
-          sicil_no?: string;
-          notification_type?: string;
-          application_no?: string;
-          gosuslugi_status?: string;
-          pdf_filename?: string;
-        }
-      >;
+  | Array<{
+    sicil?: string;
+    sicil_no?: string;
+    notification_type?: string;
+    application_no?: string;
+    gosuslugi_status?: string;
+    pdf_filename?: string;
+  }>
+  | Record<
+    string,
+    {
+      sicil?: string;
+      sicil_no?: string;
+      notification_type?: string;
+      application_no?: string;
+      gosuslugi_status?: string;
+      pdf_filename?: string;
+    }
+  >;
   logs: Array<{ time: string; text: string }>;
 }
 
 export interface DismissalValidationIssue {
   field:
-    | 'name'
-    | 'birthDate'
-    | 'citizenship'
-    | 'passport'
-    | 'patent'
-    | 'dates'
-    | 'position';
+  | 'name'
+  | 'birthDate'
+  | 'citizenship'
+  | 'passport'
+  | 'patent'
+  | 'dates'
+  | 'position';
   ru: string;
   tr: string;
 }
@@ -456,7 +456,7 @@ export default function GosuslugiDismissalPanel({
           ebaEnrichedCount: prev?.ebaEnrichedCount || 0,
         }));
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -524,8 +524,8 @@ export default function GosuslugiDismissalPanel({
     const subs = Array.isArray(rawSubs)
       ? rawSubs
       : rawSubs && typeof rawSubs === 'object'
-      ? Object.values(rawSubs)
-      : [];
+        ? Object.values(rawSubs)
+        : [];
     const subBySicil = new Map<string, any>();
     for (const s of subs) {
       const sType = String(s.notification_type || '').toLowerCase();
@@ -552,17 +552,17 @@ export default function GosuslugiDismissalPanel({
       const mergedSub = liveSub || srvSub;
       const livePatch = mergedSub
         ? {
-            applicationNo: pickBestAppNo(liveSub?.application_no, srvSub?.application_no, w.applicationNo),
-            gosuslugiStatus: liveSub?.gosuslugi_status || srvSub?.gosuslugi_status || w.gosuslugiStatus,
-            statusDetail: liveSub?.status_detail || srvSub?.status_detail || w.statusDetail || '',
-            pdfFilename: liveSub?.pdf_filename || srvSub?.pdf_filename || w.pdfFilename || '',
-            statusPdfFilename:
-              liveSub?.status_pdf_filename || srvSub?.status_pdf_filename || w.statusPdfFilename || '',
-            submittedAt: liveSub?.submitted_at || srvSub?.submitted_at || w.submittedAt || '',
-            checkedAt: liveSub?.checked_at || srvSub?.checked_at || w.checkedAt || '',
-            status: 'success' as const,
-            alreadyNotified: true,
-          }
+          applicationNo: pickBestAppNo(liveSub?.application_no, srvSub?.application_no, w.applicationNo),
+          gosuslugiStatus: liveSub?.gosuslugi_status || srvSub?.gosuslugi_status || w.gosuslugiStatus,
+          statusDetail: liveSub?.status_detail || srvSub?.status_detail || w.statusDetail || '',
+          pdfFilename: liveSub?.pdf_filename || srvSub?.pdf_filename || w.pdfFilename || '',
+          statusPdfFilename:
+            liveSub?.status_pdf_filename || srvSub?.status_pdf_filename || w.statusPdfFilename || '',
+          submittedAt: liveSub?.submitted_at || srvSub?.submitted_at || w.submittedAt || '',
+          checkedAt: liveSub?.checked_at || srvSub?.checked_at || w.checkedAt || '',
+          status: 'success' as const,
+          alreadyNotified: true,
+        }
         : {};
       if (
         bridgeStatus.mode === notificationMode &&
@@ -738,6 +738,126 @@ export default function GosuslugiDismissalPanel({
     }
   };
 
+  // Prepare notification list directly from pasted sicils — fetches active & dismissed staff from 1C ZUP + eBA,
+  // automatically defaulting missing/stale dismissal or hire dates to today so HR can notify before 1C exit/hire.
+  const handleApplyPastedSicils = async (list: string[]) => {
+    const cleanList = Array.from(new Set(list.map((s) => String(s || '').trim()).filter(Boolean)));
+    if (cleanList.length === 0) {
+      setPastedSicils([]);
+      return;
+    }
+
+    const lookup = buildSicilLookupSet(cleanList);
+    setPastedSicils(cleanList);
+    setQueueFilter('all');
+    setIsLoadingDb(true);
+    try {
+      const res = await fetch('/api/gosuslugi/zup-candidates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: notificationMode,
+          sicils: cleanList,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+        // Fallback: filter whatever is already loaded in memory
+        let matched = 0;
+        setWorkers((prev) =>
+          prev.map((w) => {
+            const hit = matchesSicilLookup(lookup, w.sicil, w.passportNumber);
+            if (hit) matched++;
+            return { ...w, selected: hit };
+          })
+        );
+        showNotice(
+          'error',
+          lang === 'ru'
+            ? `Не удалось загрузить из БД — отфильтровано локально: ${matched} из ${cleanList.length}.`
+            : `Veritabanından çekilemedi — mevcut listeden ${cleanList.length} sicilden ${matched} kişi seçildi.`
+        );
+        return;
+      }
+
+      const fetched: GosuslugiDismissalWorkerRecord[] = json.data.map((w: any) => {
+        const normalized: GosuslugiDismissalWorkerRecord = {
+          ...w,
+          lastName: normalizeNameRequiredToDot(w.lastName),
+          middleName: normalizeOptionalPatronymic(w.middleName),
+          voluntaryResignation: w.voluntaryResignation || defaultVoluntary,
+        };
+        const v = validateDismissalWorkerRecord(
+          normalized,
+          lang === 'ru' ? 'ru' : 'tr',
+          notificationMode
+        );
+        return {
+          ...normalized,
+          selected: !normalized.alreadyNotified && v.isValid,
+        };
+      });
+
+      const fetchedSicilSet = buildSicilLookupSet(fetched.map((w) => w.sicil));
+
+      setWorkers((prev) => {
+        // Keep existing non-pasted rows unselected (so clearing the filter restores previous pool),
+        // replace/add all pasted rows from the fresh DB lookup.
+        const keptExisting = prev
+          .filter((w) => !matchesSicilLookup(fetchedSicilSet, w.sicil))
+          .map((w) => ({ ...w, selected: false }));
+        return [...fetched, ...keptExisting];
+      });
+
+      const meta = json.metadata || {};
+      const todayRu: string = meta.todayRu || '';
+      const defaultedCount = Number(meta.defaultedToTodayCount || 0);
+      const notFound: string[] = Array.isArray(meta.notFoundSicils) ? meta.notFoundSicils : [];
+
+      if (fetched.length === 0) {
+        showNotice(
+          'error',
+          lang === 'ru'
+            ? `Ни один из ${cleanList.length} вставленных сиджилов не найден в базе 1С ЗУП / eBA.`
+            : `Yapıştırılan ${cleanList.length} sicilden hiçbiri 1C ZUP / eBA veritabanında bulunamadı.`
+        );
+      } else {
+        const dateNoteRu =
+          defaultedCount > 0
+            ? ` Для ${defaultedCount} чел. подставлена сегодняшняя дата (${todayRu}) — дату можно изменить прямо в строке.`
+            : '';
+        const dateNoteTr =
+          defaultedCount > 0
+            ? ` ${defaultedCount} kişi için bugünün tarihi (${todayRu}) atandı — satırdan tek tek değiştirebilirsiniz.`
+            : '';
+        const missingNoteRu =
+          notFound.length > 0
+            ? ` Не найдены (${notFound.length}): ${notFound.slice(0, 8).join(', ')}${notFound.length > 8 ? '…' : ''}`
+            : '';
+        const missingNoteTr =
+          notFound.length > 0
+            ? ` Bulunamayanlar (${notFound.length}): ${notFound.slice(0, 8).join(', ')}${notFound.length > 8 ? '…' : ''}`
+            : '';
+
+        showNotice(
+          notFound.length > 0 ? 'info' : 'success',
+          lang === 'ru'
+            ? `Подготовлено по сиджилам: ${fetched.length} из ${cleanList.length} чел.${dateNoteRu}${missingNoteRu}`
+            : `${cleanList.length} sicilden ${fetched.length} kişi veritabanından hazırlandı.${dateNoteTr}${missingNoteTr}`
+        );
+      }
+    } catch {
+      showNotice(
+        'error',
+        lang === 'ru'
+          ? 'Ошибка при поиске вставленных сиджилов в базе данных.'
+          : 'Yapıştırılan siciller veritabanında aranırken hata oluştu.'
+      );
+    } finally {
+      setIsLoadingDb(false);
+    }
+  };
+
   // Upload & Parse Excel File (Powerise 25-column format including optional per-worker Region/Address/MVD)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -753,10 +873,10 @@ export default function GosuslugiDismissalPanel({
             ? 'Sheet1'
             : wb.SheetNames[0]
           : wb.SheetNames.includes('Лист2')
-          ? 'Лист2'
-          : wb.SheetNames.includes('Sheet1')
-          ? 'Sheet1'
-          : wb.SheetNames[0];
+            ? 'Лист2'
+            : wb.SheetNames.includes('Sheet1')
+              ? 'Sheet1'
+              : wb.SheetNames[0];
         const ws = wb.Sheets[sheetName];
         const data: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1 });
 
@@ -971,6 +1091,46 @@ export default function GosuslugiDismissalPanel({
     );
   };
 
+  const ruDateToIsoInput = (ru?: string): string => {
+    const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(ru || '').trim());
+    if (!m) return '';
+    return `${m[3]}-${m[2]}-${m[1]}`;
+  };
+
+  const isoInputToRuDate = (iso?: string): string => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    if (!m) return '';
+    return `${m[3]}.${m[2]}.${m[1]}`;
+  };
+
+  const handleInlineEventDateChange = (
+    id: string,
+    field: 'hireDate' | 'dismissalDate',
+    isoVal: string
+  ) => {
+    const ruVal = isoInputToRuDate(isoVal);
+    if (!ruVal) return;
+    setWorkers((prev) =>
+      prev.map((w) => {
+        if (w.id !== id) return w;
+        const wasValid = validateDismissalWorkerRecord(w, lang === 'ru' ? 'ru' : 'tr', notificationMode).isValid;
+        const updated: GosuslugiDismissalWorkerRecord = {
+          ...w,
+          [field]: ruVal,
+          ...(field === 'hireDate' && (!w.contractDate || w.contractDate === w.hireDate)
+            ? { contractDate: ruVal }
+            : {}),
+          dismissalDateSource: 'MANUAL',
+        };
+        const nowValid = validateDismissalWorkerRecord(updated, lang === 'ru' ? 'ru' : 'tr', notificationMode).isValid;
+        return {
+          ...updated,
+          selected: !nowValid ? false : !wasValid && nowValid ? true : updated.selected,
+        };
+      })
+    );
+  };
+
   const handleUpdateWorkerField = (
     id: string,
     field: keyof GosuslugiDismissalWorkerRecord,
@@ -991,11 +1151,18 @@ export default function GosuslugiDismissalPanel({
   };
 
   const handleToggleSelectAll = () => {
-    const validRows = syncedWorkers.filter((w) => validationMap[w.id]?.isValid);
+    const scopeRows =
+      pastedSicilLookup.size > 0
+        ? syncedWorkers.filter((w) => matchesSicilLookup(pastedSicilLookup, w.sicil, w.passportNumber))
+        : syncedWorkers;
+    const validRows = scopeRows.filter((w) => validationMap[w.id]?.isValid);
     const allValidSelected = validRows.length > 0 && validRows.every((w) => w.selected);
+    const targetIds = new Set(validRows.map((w) => w.id));
     setWorkers((prev) =>
       prev.map((w) => {
-        if (!validationMap[w.id]?.isValid) return { ...w, selected: false };
+        if (!targetIds.has(w.id)) {
+          return pastedSicilLookup.size > 0 ? { ...w, selected: false } : w;
+        }
         return { ...w, selected: !allValidSelected };
       })
     );
@@ -1149,8 +1316,8 @@ export default function GosuslugiDismissalPanel({
     const targetList = singleWorker
       ? [singleWorker]
       : syncedWorkers.filter(
-          (w) => Boolean(w.applicationNo) || w.status === 'success' || w.alreadyNotified
-        );
+        (w) => Boolean(w.applicationNo) || w.status === 'success' || w.alreadyNotified
+      );
     if (targetList.length === 0) {
       showNotice(
         'info',
@@ -1240,8 +1407,8 @@ export default function GosuslugiDismissalPanel({
               ? 'Робот возобновил работу!'
               : 'Robot kaldığı yerden devam ediyor!'
             : lang === 'ru'
-            ? 'Робот поставлен на паузу.'
-            : 'Robot duraklatıldı.'
+              ? 'Робот поставлен на паузу.'
+              : 'Robot duraklatıldı.'
         );
       }
     } catch {
@@ -1323,8 +1490,8 @@ export default function GosuslugiDismissalPanel({
                     ? 'Загрузить принятых (1С ЗУП)'
                     : "DB'den İşe Alınanları Yükle (1C ZUP)"
                   : lang === 'ru'
-                  ? 'Загрузить уволенных (1С ЗУП)'
-                  : "DB'den İşten Çıkanları Yükle (1C ZUP)"}
+                    ? 'Загрузить уволенных (1С ЗУП)'
+                    : "DB'den İşten Çıkanları Yükle (1C ZUP)"}
               </span>
             </button>
 
@@ -1356,8 +1523,8 @@ export default function GosuslugiDismissalPanel({
                     ? 'Импорт Excel (GosUsluga / Прием)'
                     : 'Excel Yükle (İşe Alım)'
                   : lang === 'ru'
-                  ? 'Импорт Excel (Увольнения)'
-                  : 'Excel Yükle (Çıkış)'}
+                    ? 'Импорт Excel (Увольнения)'
+                    : 'Excel Yükle (Çıkış)'}
               </span>
             </button>
 
@@ -1384,11 +1551,10 @@ export default function GosuslugiDismissalPanel({
             {/* Toggle Config Panel */}
             <button
               onClick={() => setShowConfigPanel(!showConfigPanel)}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                showConfigPanel
-                  ? 'bg-teal-600 text-white border-teal-600'
-                  : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${showConfigPanel
+                ? 'bg-teal-600 text-white border-teal-600'
+                : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
             >
               <Settings2 className="w-3.5 h-3.5" />
               <span>
@@ -1413,11 +1579,10 @@ export default function GosuslugiDismissalPanel({
                 <button
                   onClick={handleTogglePauseRobot}
                   disabled={isTogglingPause || isStoppingRobot}
-                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-extrabold shadow-md transition-all cursor-pointer active:scale-95 disabled:opacity-60 ${
-                    bridgeStatus.paused || bridgeStatus.waiting_for_manual
-                      ? 'bg-emerald-600 hover:bg-emerald-500 animate-pulse'
-                      : 'bg-amber-500 hover:bg-amber-600'
-                  }`}
+                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-extrabold shadow-md transition-all cursor-pointer active:scale-95 disabled:opacity-60 ${bridgeStatus.paused || bridgeStatus.waiting_for_manual
+                    ? 'bg-emerald-600 hover:bg-emerald-500 animate-pulse'
+                    : 'bg-amber-500 hover:bg-amber-600'
+                    }`}
                 >
                   {isTogglingPause ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1432,18 +1597,17 @@ export default function GosuslugiDismissalPanel({
                         ? 'Продолжить'
                         : 'Devam Et'
                       : lang === 'ru'
-                      ? 'Пауза'
-                      : 'Duraklat'}
+                        ? 'Пауза'
+                        : 'Duraklat'}
                   </span>
                 </button>
                 <button
                   onClick={handleStopRobot}
                   disabled={isStoppingRobot}
-                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-extrabold shadow-md transition-all cursor-pointer active:scale-95 ${
-                    isStoppingRobot
-                      ? 'bg-rose-800 ring-2 ring-rose-400 cursor-wait'
-                      : 'bg-rose-600 hover:bg-rose-700'
-                  }`}
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-extrabold shadow-md transition-all cursor-pointer active:scale-95 ${isStoppingRobot
+                    ? 'bg-rose-800 ring-2 ring-rose-400 cursor-wait'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                    }`}
                 >
                   {isStoppingRobot ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1456,8 +1620,8 @@ export default function GosuslugiDismissalPanel({
                         ? 'Остановка...'
                         : 'Durduruluyor...'
                       : lang === 'ru'
-                      ? 'Стоп'
-                      : 'Durdur'}
+                        ? 'Стоп'
+                        : 'Durdur'}
                   </span>
                 </button>
               </>
@@ -1520,8 +1684,8 @@ export default function GosuslugiDismissalPanel({
                   ? 'Период приема на работу (БД):'
                   : 'İşe Giriş Tarihi Periyodu (DB):'
                 : lang === 'ru'
-                ? 'Период увольнения (БД):'
-                : 'Çıkış Tarihi Periyodu (DB):'}
+                  ? 'Период увольнения (БД):'
+                  : 'Çıkış Tarihi Periyodu (DB):'}
             </span>
             {(
               [
@@ -1545,20 +1709,18 @@ export default function GosuslugiDismissalPanel({
                       handleSelectPeriod(p.id);
                     }
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                    isActive
-                      ? 'bg-rose-600 text-white shadow-2xs'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-rose-200/80 dark:border-slate-700 hover:bg-rose-100/60 dark:hover:bg-slate-800'
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${isActive
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-rose-200/80 dark:border-slate-700 hover:bg-rose-100/60 dark:hover:bg-slate-800'
+                    }`}
                 >
                   <span>{lang === 'ru' ? p.ru : p.tr}</span>
                   {cnt !== null && (
                     <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                        isActive
-                          ? 'bg-rose-800/80 text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                      }`}
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] ${isActive
+                        ? 'bg-rose-800/80 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
                     >
                       {cnt}
                     </span>
@@ -1588,8 +1750,8 @@ export default function GosuslugiDismissalPanel({
                   ? `1С ЗУП: ${zupMetaInfo.zupFullTimestamp} • Док. eBA: ${zupMetaInfo.ebaFullTimestamp}`
                   : `1C ZUP Baz: ${zupMetaInfo.zupFullTimestamp} • eBA Evrak: ${zupMetaInfo.ebaFullTimestamp}`
                 : lang === 'ru'
-                ? `Актуальность 1С ЗУП: ${dbReferenceDateLabel}`
-                : `1C ZUP Baz Tarihi: ${dbReferenceDateLabel}`}
+                  ? `Актуальность 1С ЗУП: ${dbReferenceDateLabel}`
+                  : `1C ZUP Baz Tarihi: ${dbReferenceDateLabel}`}
             </span>
           </div>
         </div>
@@ -1714,21 +1876,19 @@ export default function GosuslugiDismissalPanel({
           <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] font-bold gap-1 flex-wrap">
             <button
               onClick={() => setQueueFilter('all')}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
-                queueFilter === 'all'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${queueFilter === 'all'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
             >
               {lang === 'ru' ? 'Все' : 'Tümü'} ({syncedWorkers.length})
             </button>
             <button
               onClick={() => setQueueFilter('unnotified')}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
-                queueFilter === 'unnotified'
-                  ? 'bg-amber-600 text-white shadow-2xs'
-                  : 'text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-              }`}
+              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${queueFilter === 'unnotified'
+                ? 'bg-amber-600 text-white shadow-2xs'
+                : 'text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                }`}
             >
               <span>
                 {lang === 'ru' ? 'Не поданные' : 'Bildirimi Bekleyen'} ({unnotifiedCount})
@@ -1736,11 +1896,10 @@ export default function GosuslugiDismissalPanel({
             </button>
             <button
               onClick={() => setQueueFilter('ready')}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
-                queueFilter === 'ready'
-                  ? 'bg-emerald-600 text-white shadow-2xs'
-                  : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-              }`}
+              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${queueFilter === 'ready'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                }`}
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>
@@ -1749,13 +1908,12 @@ export default function GosuslugiDismissalPanel({
             </button>
             <button
               onClick={() => setQueueFilter('notified')}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
-                queueFilter === 'notified'
-                  ? 'bg-indigo-600 text-white shadow-2xs'
-                  : alreadyNotifiedCount > 0
+              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${queueFilter === 'notified'
+                ? 'bg-indigo-600 text-white shadow-2xs'
+                : alreadyNotifiedCount > 0
                   ? 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-              }`}
+                }`}
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
@@ -1764,13 +1922,12 @@ export default function GosuslugiDismissalPanel({
             </button>
             <button
               onClick={() => setQueueFilter('invalid')}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
-                queueFilter === 'invalid'
-                  ? 'bg-rose-600 text-white shadow-2xs'
-                  : invalidWorkersCount > 0
+              className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${queueFilter === 'invalid'
+                ? 'bg-rose-600 text-white shadow-2xs'
+                : invalidWorkersCount > 0
                   ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-700'
-              }`}
+                }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
               <span>
@@ -1779,11 +1936,10 @@ export default function GosuslugiDismissalPanel({
             </button>
             <button
               onClick={() => setQueueFilter('sent')}
-              className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
-                queueFilter === 'sent'
-                  ? 'bg-teal-600 text-white shadow-2xs'
-                  : 'text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40'
-              }`}
+              className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${queueFilter === 'sent'
+                ? 'bg-teal-600 text-white shadow-2xs'
+                : 'text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40'
+                }`}
             >
               {lang === 'ru' ? 'Отправлено сейчас' : 'Şimdi Gönderilen'} ({sentCount})
             </button>
@@ -1807,22 +1963,7 @@ export default function GosuslugiDismissalPanel({
             <SicilPasteButton
               activeSicils={pastedSicils}
               onApply={(list) => {
-                const lookup = buildSicilLookupSet(list);
-                setPastedSicils(list);
-                let matched = 0;
-                setWorkers((prev) =>
-                  prev.map((w) => {
-                    const hit = matchesSicilLookup(lookup, w.sicil, w.passportNumber);
-                    if (hit) matched++;
-                    return { ...w, selected: hit };
-                  })
-                );
-                showNotice(
-                  'info',
-                  lang === 'ru'
-                    ? `По списку (${list.length}) найдено и выбрано: ${matched} чел.`
-                    : `${list.length} sicilden ${matched} kişi eşleştirilip seçildi.`
-                );
+                handleApplyPastedSicils(list);
               }}
               onClear={() => setPastedSicils([])}
               lang={lang}
@@ -1844,13 +1985,12 @@ export default function GosuslugiDismissalPanel({
       {/* Toast Notification */}
       {toastMsg && (
         <div
-          className={`p-3 rounded-xl border flex items-center justify-between gap-3 shadow-xs animate-in fade-in duration-200 ${
-            toastMsg.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
-              : toastMsg.type === 'error'
+          className={`p-3 rounded-xl border flex items-center justify-between gap-3 shadow-xs animate-in fade-in duration-200 ${toastMsg.type === 'success'
+            ? 'bg-emerald-50 dark:bg-emerald-950/70 border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+            : toastMsg.type === 'error'
               ? 'bg-rose-50 dark:bg-rose-950/70 border-rose-200 dark:border-rose-700 text-rose-900 dark:text-rose-200'
               : 'bg-teal-50 dark:bg-teal-950/70 border-teal-200 dark:border-teal-700 text-teal-900 dark:text-teal-200'
-          }`}
+            }`}
         >
           <div className="flex items-center gap-2.5 text-xs font-bold">
             {toastMsg.type === 'success' ? (
@@ -1932,17 +2072,16 @@ export default function GosuslugiDismissalPanel({
                   return (
                     <React.Fragment key={w.id}>
                       <tr
-                        className={`transition-colors ${
-                          w.status === 'processing'
-                            ? 'bg-cyan-50/80 dark:bg-cyan-950/40'
-                            : w.status === 'success'
+                        className={`transition-colors ${w.status === 'processing'
+                          ? 'bg-cyan-50/80 dark:bg-cyan-950/40'
+                          : w.status === 'success'
                             ? 'bg-emerald-50/50 dark:bg-emerald-950/25'
                             : w.alreadyNotified
-                            ? 'bg-indigo-50/40 dark:bg-indigo-950/20'
-                            : !v?.isValid
-                            ? 'bg-rose-50/40 dark:bg-rose-950/20'
-                            : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
-                        }`}
+                              ? 'bg-indigo-50/40 dark:bg-indigo-950/20'
+                              : !v?.isValid
+                                ? 'bg-rose-50/40 dark:bg-rose-950/20'
+                                : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                          }`}
                       >
                         <td className="py-2.5 px-3">
                           <input
@@ -1966,8 +2105,8 @@ export default function GosuslugiDismissalPanel({
                               const badgeCls = isApproved
                                 ? 'bg-emerald-600 text-white'
                                 : isRejected
-                                ? 'bg-rose-600 text-white'
-                                : 'bg-sky-600 text-white';
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-sky-600 text-white';
                               const label =
                                 w.gosuslugiStatus ||
                                 (w.status === 'success'
@@ -1975,8 +2114,8 @@ export default function GosuslugiDismissalPanel({
                                     ? 'Отправлено'
                                     : 'Gönderildi'
                                   : lang === 'ru'
-                                  ? 'Уведомление подано'
-                                  : 'Bildirimi Yapılmış');
+                                    ? 'Уведомление подано'
+                                    : 'Bildirimi Yapılmış');
                               return (
                                 <div className="space-y-1">
                                   <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
@@ -1990,9 +2129,8 @@ export default function GosuslugiDismissalPanel({
                                   )}
                                   {w.statusDetail && (
                                     <p
-                                      className={`text-[10px] font-medium truncate max-w-[195px] ${
-                                        isRejected ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'
-                                      }`}
+                                      className={`text-[10px] font-medium truncate max-w-[195px] ${isRejected ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'
+                                        }`}
                                       title={w.statusDetail}
                                     >
                                       {w.statusDetail}
@@ -2096,37 +2234,120 @@ export default function GosuslugiDismissalPanel({
                           </div>
                         </td>
                         <td className="py-2.5 px-3 font-mono">
-                          <div className="text-slate-600 dark:text-slate-400 text-[10.5px]">
-                            Прием: {w.hireDate || '—'}
-                          </div>
-                          <div className="font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1">
-                            <span>Увольн.: {w.dismissalDate || '—'}</span>
-                            {w.dismissalDateSource === 'EBA_FALLBACK' && (
-                              <span
-                                className="px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-sans font-bold"
-                                title={
-                                  lang === 'ru'
-                                    ? 'Статус Увольнение из 1С ЗУП; дата увольнения дополнена из eBA (в отчете 1С пока нет колонки Дата увольнения)'
-                                    : "Çıkış durumu 1C ZUP'tan; çıkış tarihi ise 1C ZUP raporuna «Дата увольнения» sütunu eklenene kadar eBA'dan tamamlandı"
-                                }
-                              >
-                                eBA
-                              </span>
-                            )}
-                            {(w.dismissalDateSource === '1C_ZUP' ||
-                              w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
-                              <span
-                                className="px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 text-[9px] font-sans font-bold"
-                                title={
-                                  lang === 'ru'
-                                    ? 'Официальная дата из 1С ЗУП'
-                                    : 'Doğrudan 1C ZUP resmi çıkış tarihi'
-                                }
-                              >
-                                ZUP
-                              </span>
-                            )}
-                          </div>
+                          {isHiring ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] font-sans font-bold text-emerald-700 dark:text-emerald-400">
+                                  {lang === 'ru' ? 'Приём:' : 'Giriş:'}
+                                </span>
+                                <input
+                                  type="date"
+                                  value={ruDateToIsoInput(w.hireDate)}
+                                  onChange={(e) => handleInlineEventDateChange(w.id, 'hireDate', e.target.value)}
+                                  className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-emerald-300/80 dark:border-emerald-700 text-[11px] font-mono font-bold text-emerald-800 dark:text-emerald-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                                  title={
+                                    lang === 'ru'
+                                      ? 'Нажмите, чтобы изменить дату приёма для этого сотрудника'
+                                      : 'Bu personel için işe giriş tarihini değiştirmek üzere tıklayın'
+                                  }
+                                />
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {w.dismissalDateSource === 'MANUAL_TODAY' && (
+                                  <span
+                                    className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 text-[9px] font-sans font-bold"
+                                    title={
+                                      lang === 'ru'
+                                        ? 'Подставлена сегодняшняя дата (можно изменить вручную)'
+                                        : 'Bugünün tarihi otomatik atandı (satırdan değiştirebilirsiniz)'
+                                    }
+                                  >
+                                    {lang === 'ru' ? 'Сегодня' : 'Bugün'}
+                                  </span>
+                                )}
+                                {w.dismissalDateSource === 'MANUAL' && (
+                                  <span className="px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-950/80 text-teal-800 dark:text-teal-300 text-[9px] font-sans font-bold">
+                                    {lang === 'ru' ? 'Ручн.' : 'Manuel'}
+                                  </span>
+                                )}
+                                {w.dismissalDateSource === 'EBA_FALLBACK' && (
+                                  <span className="px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-sans font-bold">
+                                    eBA
+                                  </span>
+                                )}
+                                {(w.dismissalDateSource === '1C_ZUP' ||
+                                  w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
+                                  <span className="px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 text-[9px] font-sans font-bold">
+                                    ZUP
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <div className="text-slate-600 dark:text-slate-400 text-[10.5px]">
+                                Прием: {w.hireDate || '—'}
+                              </div>
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span className="text-[10px] font-sans font-bold text-rose-600 dark:text-rose-400">
+                                  {lang === 'ru' ? 'Увольн.:' : 'Çıkış:'}
+                                </span>
+                                <input
+                                  type="date"
+                                  value={ruDateToIsoInput(w.dismissalDate)}
+                                  onChange={(e) => handleInlineEventDateChange(w.id, 'dismissalDate', e.target.value)}
+                                  className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-rose-300/80 dark:border-rose-700 text-[11px] font-mono font-bold text-rose-700 dark:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-500 cursor-pointer"
+                                  title={
+                                    lang === 'ru'
+                                      ? 'Нажмите, чтобы изменить дату увольнения для этого сотрудника'
+                                      : 'Bu personel için işten çıkış tarihini değiştirmek üzere tıklayın'
+                                  }
+                                />
+                                {w.dismissalDateSource === 'MANUAL_TODAY' && (
+                                  <span
+                                    className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800 text-[9px] font-sans font-bold"
+                                    title={
+                                      lang === 'ru'
+                                        ? 'Сотрудник ещё не уволен в 1С — подставлена сегодняшняя дата (можно изменить вручную)'
+                                        : 'Sistemde henüz çıkış yapılmamış — bugünün tarihi atandı (satırdan değiştirebilirsiniz)'
+                                    }
+                                  >
+                                    {lang === 'ru' ? 'Сегодня' : 'Bugün'}
+                                  </span>
+                                )}
+                                {w.dismissalDateSource === 'MANUAL' && (
+                                  <span className="px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-950/80 text-teal-800 dark:text-teal-300 text-[9px] font-sans font-bold">
+                                    {lang === 'ru' ? 'Ручн.' : 'Manuel'}
+                                  </span>
+                                )}
+                                {w.dismissalDateSource === 'EBA_FALLBACK' && (
+                                  <span
+                                    className="px-1 py-0.2 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-sans font-bold"
+                                    title={
+                                      lang === 'ru'
+                                        ? 'Статус Увольнение из 1С ЗУП; дата увольнения дополнена из eBA (в отчете 1С пока нет колонки Дата увольнения)'
+                                        : "Çıkış durumu 1C ZUP'tan; çıkış tarihi ise 1C ZUP raporuna «Дата увольнения» sütunu eklenene kadar eBA'dan tamamlandı"
+                                    }
+                                  >
+                                    eBA
+                                  </span>
+                                )}
+                                {(w.dismissalDateSource === '1C_ZUP' ||
+                                  w.dismissalDateSource === '1C_ZUP_TRANSITION') && (
+                                  <span
+                                    className="px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 text-[9px] font-sans font-bold"
+                                    title={
+                                      lang === 'ru'
+                                        ? 'Официальная дата из 1С ЗУП'
+                                        : 'Doğrudan 1C ZUP resmi çıkış tarihi'
+                                    }
+                                  >
+                                    ZUP
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[150px]" title={w.position}>
@@ -2146,19 +2367,18 @@ export default function GosuslugiDismissalPanel({
                               {effPatentRegion}
                             </span>
                             <span
-                              className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
-                                hasCustomMvdFields
-                                  ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                              }`}
+                              className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${hasCustomMvdFields
+                                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                                }`}
                               title={
                                 hasCustomMvdFields
                                   ? lang === 'ru'
                                     ? 'Индивидуальные настройки строки'
                                     : 'Satıra özel ayar'
                                   : lang === 'ru'
-                                  ? 'Из общих настроек сверху'
-                                  : 'Üstteki genel ayarlardan'
+                                    ? 'Из общих настроек сверху'
+                                    : 'Üstteki genel ayarlardan'
                               }
                             >
                               {hasCustomMvdFields
@@ -2166,8 +2386,8 @@ export default function GosuslugiDismissalPanel({
                                   ? 'Свой'
                                   : 'Özel'
                                 : lang === 'ru'
-                                ? 'Общ.'
-                                : 'Genel'}
+                                  ? 'Общ.'
+                                  : 'Genel'}
                             </span>
                           </div>
                           <div
@@ -2479,10 +2699,10 @@ export default function GosuslugiDismissalPanel({
                     l.text.includes('SUCCESS')
                       ? 'text-emerald-600 dark:text-emerald-400 font-bold'
                       : l.text.includes('ERROR') || l.text.includes('Ошибка')
-                      ? 'text-rose-600 dark:text-rose-400 font-bold'
-                      : l.text.includes('Step')
-                      ? 'text-teal-700 dark:text-teal-300 font-bold'
-                      : 'text-slate-700 dark:text-slate-300'
+                        ? 'text-rose-600 dark:text-rose-400 font-bold'
+                        : l.text.includes('Step')
+                          ? 'text-teal-700 dark:text-teal-300 font-bold'
+                          : 'text-slate-700 dark:text-slate-300'
                   }
                 >
                   {l.text}

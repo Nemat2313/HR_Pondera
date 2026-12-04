@@ -45,7 +45,7 @@ export interface GosuslugiDismissalWorkerRecord {
   projectName?: string;
   zupDepartment?: string;
   permitCategory?: string;
-  dismissalDateSource?: '1C_ZUP' | '1C_ZUP_TRANSITION' | 'EBA_FALLBACK' | 'EXCEL';
+  dismissalDateSource?: '1C_ZUP' | '1C_ZUP_TRANSITION' | 'EBA_FALLBACK' | 'EXCEL' | 'MANUAL_TODAY' | 'MANUAL';
   ebaMatched?: boolean;
   inn?: string;
   snils?: string;

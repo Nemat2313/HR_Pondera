@@ -946,3 +946,538 @@ export async function GET(request: Request) {
     );
   }
 }
+
+function getTodayMskRu(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('ru-RU', {
+      timeZone: 'Europe/Moscow',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).formatToParts(new Date());
+    const d = parts.find((p) => p.type === 'day')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const y = parts.find((p) => p.type === 'year')?.value;
+    if (d && m && y) return `${d}.${m}.${y}`;
+  } catch {}
+  const now = new Date();
+  return `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
+}
+
+/**
+ * POST /api/gosuslugi/zup-candidates
+ * Looks up explicitly pasted sicils (or passport numbers) across BOTH 1C ZUP (`zup_official_personnel`)
+ * and eBA (`personnel`), INCLUDING employees who have not yet been formally dismissed or hired in 1C.
+ * Automatically assigns today's date (Europe/Moscow) when the dismissal/hire date is missing or stale,
+ * so HR can prepare and submit Gosuslugi notifications immediately and tweak individual dates inline.
+ */
+export async function POST(request: Request) {
+  try {
+    const { scopeType, scopeVal, sessionUser } = resolveRequestRlsScope(request);
+    if (!sessionUser) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const mode = body?.mode === 'hiring' ? 'hiring' : 'dismissal';
+    const rawSicils: string[] = Array.isArray(body?.sicils)
+      ? body.sicils.map((s: unknown) => String(s ?? '').trim()).filter(Boolean)
+      : [];
+
+    if (rawSicils.length === 0) {
+      return NextResponse.json({
+        success: true,
+        metadata: { mode, requestedCount: 0, foundCount: 0, defaultedToTodayCount: 0, notFoundSicils: [] },
+        data: [],
+      });
+    }
+
+    const todayRu =
+      typeof body?.defaultDate === 'string' && /^\d{2}\.\d{2}\.\d{4}$/.test(body.defaultDate.trim())
+        ? body.defaultDate.trim()
+        : getTodayMskRu();
+    const todayMs = parseIsoTimestampMs(todayRu) || Date.now();
+
+    let scopeRegion = 'all';
+    let scopeProject = 'all';
+    if (scopeType === 'region' && scopeVal !== 'all') {
+      scopeRegion = scopeVal;
+    } else if (scopeType === 'project' && scopeVal !== 'all') {
+      scopeProject = scopeVal;
+    }
+
+    const db = getDb();
+    ensureZupTableAndSeed(db);
+
+    const allZupRows = db
+      .prepare('SELECT * FROM zup_official_personnel ORDER BY row_no ASC')
+      .all() as ZupOfficialRecord[];
+    const hasStateCol = allZupRows.some((r) => Boolean(String(r.work_state || '').trim()));
+
+    const transitionMap = new Map<string, string>();
+    try {
+      const tRows = db
+        .prepare('SELECT norm_key, detected_exit_date FROM zup_dismissal_transitions')
+        .all() as { norm_key: string; detected_exit_date: string }[];
+      for (const tr of tRows) {
+        if (tr.norm_key && tr.detected_exit_date) {
+          transitionMap.set(tr.norm_key, tr.detected_exit_date);
+        }
+      }
+    } catch {}
+
+    const submissionMap = new Map<
+      string,
+      { appNo: string; status: string; submittedAt: string; periodCode: string; pdfFilename: string; statusPdfFilename: string; statusDetail: string }
+    >();
+    try {
+      const subExists = db
+        .prepare("SELECT COUNT(*) as c FROM sqlite_master WHERE type='table' AND name='gosuslugi_submissions'")
+        .get() as { c: number } | undefined;
+      if (subExists && subExists.c > 0) {
+        const subRows = db
+          .prepare(
+            'SELECT sicil_no, application_no, gosuslugi_status, submitted_at, period_code, pdf_filename, status_pdf_filename, status_detail FROM gosuslugi_submissions WHERE notification_type = ? ORDER BY id DESC'
+          )
+          .all(mode) as any[];
+        for (const sr of subRows) {
+          const exact = String(sr.sicil_no || '').trim();
+          const norm = normalizeSicilDigits(exact);
+          const val = {
+            appNo: String(sr.application_no || ''),
+            status: String(sr.gosuslugi_status || 'Отправлено'),
+            submittedAt: String(sr.submitted_at || ''),
+            periodCode: String(sr.period_code || ''),
+            pdfFilename: String(sr.pdf_filename || ''),
+            statusPdfFilename: String(sr.status_pdf_filename || ''),
+            statusDetail: String(sr.status_detail || ''),
+          };
+          if (exact && !submissionMap.has(exact)) submissionMap.set(exact, val);
+          if (norm && !submissionMap.has(norm)) submissionMap.set(norm, val);
+        }
+      }
+    } catch {}
+
+    // Index all eBA personnel (prefer active row when duplicates exist so we get the latest passport/patent)
+    const ebaRows = db
+      .prepare(
+        `SELECT
+          id, sicil_no, genel_durum, ad_soyad, soyadi, adi, baba_adi, tam_adi_kiril,
+          uyruk, gorevi, rhi_gorevi, departman, proje_adi, region,
+          ise_giris_tarihi, cikis_tarihi, cikis_sebebi, dogum_tarihi,
+          pasaport_no, inn_no, cinsiyet, all_data_json
+        FROM personnel`
+      )
+      .all() as any[];
+
+    const ebaByExactSicil = new Map<string, any>();
+    const ebaByNormSicil = new Map<string, any>();
+    const ebaByPassport = new Map<string, any>();
+    const ebaByInn = new Map<string, any>();
+    const ebaByKirilDob = new Map<string, any>();
+    const ebaByKirilOnly = new Map<string, any>();
+
+    const shouldReplaceEba = (existing: any, cand: any): boolean => {
+      if (!existing) return true;
+      const candActive = cand.genel_durum === 'Mevcut';
+      const existActive = existing.genel_durum === 'Mevcut';
+      if (candActive && !existActive) return true;
+      if (!candActive && existActive) return false;
+      const cDate = normalizeDateValue(cand.cikis_tarihi || cand.ise_giris_tarihi);
+      const eDate = normalizeDateValue(existing.cikis_tarihi || existing.ise_giris_tarihi);
+      return cDate >= eDate;
+    };
+
+    for (const r of ebaRows) {
+      const exactSicil = String(r.sicil_no || '').trim();
+      const upperSicil = exactSicil.toUpperCase();
+      const normSicil = normalizeSicilDigits(exactSicil);
+      const passDigits = normalizeDigitsOnly(r.pasaport_no);
+      const innDigits = normalizeDigitsOnly(r.inn_no);
+      const kirilNorm = normalizeCyrillicName(r.tam_adi_kiril);
+      const dobIso = normalizeDateValue(r.dogum_tarihi);
+
+      if (upperSicil && shouldReplaceEba(ebaByExactSicil.get(upperSicil), r)) {
+        ebaByExactSicil.set(upperSicil, r);
+      }
+      if (normSicil && shouldReplaceEba(ebaByNormSicil.get(normSicil), r)) {
+        ebaByNormSicil.set(normSicil, r);
+      }
+      if (passDigits.length >= 5 && shouldReplaceEba(ebaByPassport.get(passDigits), r)) {
+        ebaByPassport.set(passDigits, r);
+      }
+      if (innDigits.length >= 10 && shouldReplaceEba(ebaByInn.get(innDigits), r)) {
+        ebaByInn.set(innDigits, r);
+      }
+      if (kirilNorm && dobIso) {
+        const kdKey = `${kirilNorm}|${dobIso}`;
+        if (shouldReplaceEba(ebaByKirilDob.get(kdKey), r)) {
+          ebaByKirilDob.set(kdKey, r);
+        }
+      }
+      if (kirilNorm && shouldReplaceEba(ebaByKirilOnly.get(kirilNorm), r)) {
+        ebaByKirilOnly.set(kirilNorm, r);
+      }
+    }
+
+    // Index all 1C ZUP rows (prefer active row, then latest hire/dismissal date)
+    const zupByExactSicil = new Map<string, ZupOfficialRecord>();
+    const zupByNormSicil = new Map<string, ZupOfficialRecord>();
+    const zupByPassport = new Map<string, ZupOfficialRecord>();
+
+    const isZupRowActive = (zr: ZupOfficialRecord): boolean => {
+      const ws = String(zr.work_state || '').trim().toLowerCase();
+      const hasDismiss = Boolean(normalizeDateValue(zr.dismissal_date));
+      const hasHire = Boolean(normalizeDateValue(zr.hire_date));
+      return hasStateCol
+        ? ws !== '' && !ws.includes('увол') && !ws.includes('кандидат')
+        : hasHire && !hasDismiss;
+    };
+
+    const shouldReplaceZup = (existing: ZupOfficialRecord | undefined, cand: ZupOfficialRecord): boolean => {
+      if (!existing) return true;
+      const candActive = isZupRowActive(cand);
+      const existActive = isZupRowActive(existing);
+      if (candActive && !existActive) return true;
+      if (!candActive && existActive) return false;
+      const cDate = normalizeDateValue(cand.dismissal_date || cand.hire_date);
+      const eDate = normalizeDateValue(existing.dismissal_date || existing.hire_date);
+      if (cDate !== eDate) return cDate > eDate;
+      return (cand.row_no || 0) >= (existing.row_no || 0);
+    };
+
+    for (const zr of allZupRows) {
+      const rawTabel = String(zr.tabel_no || '').trim();
+      const cleanSicil = rawTabel.replace(/\.+$/, '').trim().toUpperCase();
+      const normSicil = zr.norm_sicil || normalizeSicilDigits(rawTabel);
+      const passDigits = normalizeDigitsOnly(zr.doc_no);
+      const fullPassDigits = normalizeDigitsOnly(`${zr.doc_series || ''}${zr.doc_no || ''}`);
+
+      if (cleanSicil && shouldReplaceZup(zupByExactSicil.get(cleanSicil), zr)) {
+        zupByExactSicil.set(cleanSicil, zr);
+      }
+      if (normSicil && shouldReplaceZup(zupByNormSicil.get(normSicil), zr)) {
+        zupByNormSicil.set(normSicil, zr);
+      }
+      if (passDigits.length >= 5 && shouldReplaceZup(zupByPassport.get(passDigits), zr)) {
+        zupByPassport.set(passDigits, zr);
+      }
+      if (fullPassDigits.length >= 6 && shouldReplaceZup(zupByPassport.get(fullPassDigits), zr)) {
+        zupByPassport.set(fullPassDigits, zr);
+      }
+    }
+
+    const results: any[] = [];
+    const seenKeys = new Set<string>();
+    const notFoundSicils: string[] = [];
+    let defaultedToTodayCount = 0;
+
+    for (const rawToken of rawSicils) {
+      const tokUpper = rawToken.replace(/\.+$/, '').trim().toUpperCase();
+      const tokNorm = normalizeSicilDigits(rawToken);
+      const tokDigits = normalizeDigitsOnly(rawToken);
+
+      const zr =
+        (tokUpper && zupByExactSicil.get(tokUpper)) ||
+        (tokNorm && zupByNormSicil.get(tokNorm)) ||
+        (tokDigits.length >= 5 && zupByPassport.get(tokDigits)) ||
+        undefined;
+
+      let matchedEba: any = null;
+      if (zr) {
+        const rawTabel = String(zr.tabel_no || '').trim();
+        const cleanSicil = rawTabel.replace(/\.+$/, '').trim().toUpperCase();
+        const normSicil = zr.norm_sicil || normalizeSicilDigits(rawTabel);
+        const passDigits = normalizeDigitsOnly(zr.doc_no);
+        const fullPassDigits = normalizeDigitsOnly(`${zr.doc_series || ''}${zr.doc_no || ''}`);
+        const innDigits = normalizeDigitsOnly(zr.inn);
+        const kirilNorm = normalizeCyrillicName(zr.fio_kiril);
+        const dobIso = normalizeDateValue(zr.birth_date);
+
+        matchedEba =
+          (cleanSicil && ebaByExactSicil.get(cleanSicil)) ||
+          (normSicil && ebaByNormSicil.get(normSicil)) ||
+          (passDigits.length >= 5 && ebaByPassport.get(passDigits)) ||
+          (fullPassDigits.length >= 6 && ebaByPassport.get(fullPassDigits)) ||
+          (innDigits.length >= 10 && ebaByInn.get(innDigits)) ||
+          (kirilNorm && dobIso && ebaByKirilDob.get(`${kirilNorm}|${dobIso}`)) ||
+          (kirilNorm && ebaByKirilOnly.get(kirilNorm)) ||
+          null;
+      } else {
+        matchedEba =
+          (tokUpper && ebaByExactSicil.get(tokUpper)) ||
+          (tokNorm && ebaByNormSicil.get(tokNorm)) ||
+          (tokDigits.length >= 5 && ebaByPassport.get(tokDigits)) ||
+          null;
+      }
+
+      if (!zr && !matchedEba) {
+        notFoundSicils.push(rawToken);
+        continue;
+      }
+
+      let rawEba: Record<string, any> = {};
+      if (matchedEba?.all_data_json) {
+        try {
+          rawEba = JSON.parse(matchedEba.all_data_json);
+        } catch {}
+      }
+
+      // RLS Scope check
+      const effRegion = matchedEba
+        ? resolveEffectiveRegion(matchedEba.region, matchedEba.proje_adi)
+        : mapZupDepartmentToRegion(zr?.zup_department);
+      const effProject = String(
+        matchedEba?.proje_adi ||
+          rawEba['Proje Adı'] ||
+          (zr ? formatZupBranchShort(zr.zup_department, 'tr') : '') ||
+          ''
+      ).trim();
+
+      if (
+        scopeRegion !== 'all' &&
+        !matchesEffectiveRegion(matchedEba?.region || effRegion, effProject, scopeRegion)
+      ) {
+        notFoundSicils.push(rawToken);
+        continue;
+      }
+      if (scopeProject !== 'all' && !matchesProjectScope(effProject, scopeProject)) {
+        notFoundSicils.push(rawToken);
+        continue;
+      }
+
+      const finalSicil =
+        (zr ? String(zr.tabel_no || '').replace(/\.+$/, '').trim() : '') ||
+        String(matchedEba?.sicil_no || '').trim() ||
+        rawToken;
+      const finalNormSicil = normalizeSicilDigits(finalSicil) || tokNorm;
+      const dedupKey = finalNormSicil ? `S:${finalNormSicil}` : `T:${finalSicil.toUpperCase()}`;
+      if (seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+
+      const isActiveNow = zr ? isZupRowActive(zr) : matchedEba?.genel_durum === 'Mevcut';
+
+      // Resolve Hire Date & Dismissal Date — default to todayRu whenever missing or stale/not yet processed in 1C
+      const rawHireRu =
+        toRuDisplayDate(zr?.hire_date) ||
+        toRuDisplayDate(
+          rawEba['İş Sözleşmesi Giriş Tarihi'] ||
+            rawEba['İş Sözleşmesi İmza Tarihi'] ||
+            matchedEba?.ise_giris_tarihi
+        );
+      let hireDateRu = rawHireRu;
+      let dismissalDateRu = '';
+      let dismissalDateSource:
+        | '1C_ZUP'
+        | '1C_ZUP_TRANSITION'
+        | 'EBA_FALLBACK'
+        | 'MANUAL_TODAY' = 'MANUAL_TODAY';
+
+      if (mode === 'dismissal') {
+        const zDismissIso = zr ? normalizeDateValue(zr.dismissal_date) : '';
+        const kirilNorm = normalizeCyrillicName(zr?.fio_kiril || matchedEba?.tam_adi_kiril);
+        const dobIso = normalizeDateValue(zr?.birth_date || matchedEba?.dogum_tarihi);
+        const transIso =
+          (finalNormSicil && transitionMap.get(`S:${finalNormSicil}`)) ||
+          (kirilNorm && dobIso && transitionMap.get(`N:${kirilNorm}|${dobIso}`)) ||
+          '';
+        const ebaExitIso = normalizeDateValue(
+          rawEba['Resmi Çıkış Tarihi'] || matchedEba?.cikis_tarihi || rawEba['Çıkış Tarihi']
+        );
+
+        let candidateRu = '';
+        let candidateSource: '1C_ZUP' | '1C_ZUP_TRANSITION' | 'EBA_FALLBACK' = '1C_ZUP';
+        if (!isActiveNow && zDismissIso) {
+          candidateRu = toRuDisplayDate(zDismissIso);
+          candidateSource = '1C_ZUP';
+        } else if (!isActiveNow && transIso) {
+          candidateRu = toRuDisplayDate(transIso);
+          candidateSource = '1C_ZUP_TRANSITION';
+        } else if (!isActiveNow && ebaExitIso) {
+          candidateRu = toRuDisplayDate(ebaExitIso);
+          candidateSource = 'EBA_FALLBACK';
+        }
+
+        const candMs = candidateRu ? parseIsoTimestampMs(candidateRu) : 0;
+        const isRecentOfficialExit = candMs > 0 && Math.abs(todayMs - candMs) <= 30 * 86400000;
+        if (candidateRu && isRecentOfficialExit) {
+          dismissalDateRu = candidateRu;
+          dismissalDateSource = candidateSource;
+        } else {
+          dismissalDateRu = todayRu;
+          dismissalDateSource = 'MANUAL_TODAY';
+          defaultedToTodayCount++;
+        }
+      } else {
+        // Hiring mode: keep official hire date if within last 14 days, otherwise default to today
+        const hireMs = rawHireRu ? parseIsoTimestampMs(rawHireRu) : 0;
+        const isRecentOfficialHire = hireMs > 0 && Math.abs(todayMs - hireMs) <= 14 * 86400000;
+        if (rawHireRu && isRecentOfficialHire) {
+          hireDateRu = rawHireRu;
+          dismissalDateSource = zr?.hire_date ? '1C_ZUP' : 'EBA_FALLBACK';
+        } else {
+          hireDateRu = todayRu;
+          dismissalDateSource = 'MANUAL_TODAY';
+          defaultedToTodayCount++;
+        }
+      }
+
+      const splitName = splitCyrillicFullName(
+        zr?.fio_kiril || matchedEba?.tam_adi_kiril || matchedEba?.ad_soyad || '',
+        rawEba['Soyadı (Kiril)'] || matchedEba?.soyadi,
+        rawEba['Adı (Kiril)'] || matchedEba?.adi,
+        rawEba['Baba Adı (Kiril)'] || matchedEba?.baba_adi
+      );
+
+      const birthDateRu =
+        toRuDisplayDate(zr?.birth_date) ||
+        toRuDisplayDate(matchedEba?.dogum_tarihi || rawEba['Doğum Tarihi']);
+
+      const genderRaw = String(zr?.gender || matchedEba?.cinsiyet || rawEba['Cinsiyet'] || 'Мужской');
+      const genderRu =
+        genderRaw.toLowerCase().startsWith('ж') || genderRaw.toLowerCase().startsWith('k')
+          ? 'Женский'
+          : 'Мужской';
+
+      const zCitUpper = String(zr?.citizenship_ru || '').trim().toUpperCase();
+      const ebaNatUpper = String(matchedEba?.uyruk || rawEba['Uyruk'] || '').trim().toUpperCase();
+      const citizenshipRu =
+        GOSUSLUGI_CITIZENSHIP_RU[zCitUpper] ||
+        GOSUSLUGI_CITIZENSHIP_RU[ebaNatUpper] ||
+        zr?.citizenship_ru ||
+        'Узбекистан';
+
+      const passportSeries = String(zr?.doc_series || rawEba['Pasaport Seri No'] || '').trim();
+      const passportNumber = String(
+        zr?.doc_no || matchedEba?.pasaport_no || rawEba['Pasaport No'] || ''
+      ).trim();
+      const passportIssueDate =
+        toRuDisplayDate(zr?.doc_issue_date) || toRuDisplayDate(rawEba['Pasaport Düzenleme Tarihi']);
+      const passportIssuedBy = String(
+        zr?.doc_issued_by || rawEba['Pasaportu Veren Makam (Kiril)'] || ''
+      ).trim();
+
+      const patentInfo = extractPatentAndBlank(rawEba);
+      const positionRu = String(
+        zr?.position_ru ||
+          rawEba['Resmi Görevi'] ||
+          rawEba['Çalışma Kart Görevi'] ||
+          matchedEba?.rhi_gorevi ||
+          matchedEba?.gorevi ||
+          'Монтажник'
+      ).trim();
+
+      const seriesReg = PATENT_SERIES_TO_REGION[patentInfo.patentSeries];
+      const patentRegion = String(
+        rawEba['РегионПатента'] ||
+          rawEba['Patent Bölgesi (Kısa)'] ||
+          rawEba['Patent Bölgesi'] ||
+          seriesReg?.short ||
+          ''
+      ).trim();
+      const patentRegionFull = String(
+        rawEba['РегионПатентаПолный'] ||
+          rawEba['Patent Bölgesi (Tam Adı)'] ||
+          seriesReg?.full ||
+          ''
+      ).trim();
+      const workAddress = String(rawEba['АдресРаботы'] || rawEba['Çalışma Adresi'] || '').trim();
+      const ufmsDepartment = String(rawEba['ПодразделениеМВД'] || rawEba['MVD Birimi'] || '').trim();
+
+      const dbSub =
+        (finalSicil && submissionMap.get(finalSicil)) ||
+        (finalNormSicil && submissionMap.get(finalNormSicil)) ||
+        undefined;
+      const targetPeriod = mode === 'hiring' ? hireDateRu : dismissalDateRu;
+      const subMatchesCurrentEvent = Boolean(
+        dbSub && (!dbSub.periodCode || dbSub.periodCode === targetPeriod)
+      );
+
+      const permitCategory = zr
+        ? zr.permit_category || mapZupTaxStatusToPermitCategory(zr.tax_status)
+        : undefined;
+      const exitReason = String(
+        zr?.dismissal_reason || matchedEba?.cikis_sebebi || rawEba['Çıkış Sebebi'] || ''
+      ).trim();
+
+      const rawContractDate =
+        toRuDisplayDate(zr?.contract_date) || toRuDisplayDate(rawEba['İş Sözleşmesi İmza Tarihi']);
+      const contractDate =
+        mode === 'hiring' && dismissalDateSource === 'MANUAL_TODAY'
+          ? hireDateRu
+          : rawContractDate || hireDateRu;
+
+      results.push({
+        id: `paste-${mode}-${finalSicil}`,
+        selected: !subMatchesCurrentEvent,
+        status: subMatchesCurrentEvent ? 'success' : 'pending',
+        sicil: finalSicil,
+        code: finalSicil,
+        lastName: splitName.lastName,
+        firstName: splitName.firstName,
+        middleName: splitName.middleName,
+        birthDate: birthDateRu,
+        gender: genderRu,
+        hireDate: hireDateRu,
+        dismissalDate: dismissalDateRu,
+        citizenship: citizenshipRu,
+        passportSeries,
+        passportNumber,
+        passportIssueDate,
+        passportIssuedBy,
+        patentSeries: patentInfo.patentSeries,
+        patentNumber: patentInfo.patentNumber,
+        patentIssueDate: patentInfo.patentIssueDate,
+        blankSeries: patentInfo.blankSeries,
+        blankNumber: patentInfo.blankNumber,
+        position: positionRu,
+        voluntaryResignation: inferVoluntaryResignation(
+          zr?.dismissal_reason,
+          matchedEba?.cikis_sebebi || rawEba['Çıkış Sebebi']
+        ),
+        patentRegion,
+        patentRegionFull,
+        workAddress,
+        ufmsDepartment,
+        alreadyNotified: subMatchesCurrentEvent,
+        notificationInfo: dbSub ? `Gosuslugi № ${dbSub.appNo} (${dbSub.status})` : '',
+        applicationNo: subMatchesCurrentEvent ? dbSub?.appNo : undefined,
+        gosuslugiStatus: subMatchesCurrentEvent ? dbSub?.status : undefined,
+        statusDetail: subMatchesCurrentEvent ? dbSub?.statusDetail : undefined,
+        pdfFilename: subMatchesCurrentEvent ? dbSub?.pdfFilename : undefined,
+        statusPdfFilename: subMatchesCurrentEvent ? dbSub?.statusPdfFilename : undefined,
+        submittedAt: subMatchesCurrentEvent ? dbSub?.submittedAt : undefined,
+        exitReason,
+        projectName: effProject,
+        zupDepartment:
+          (zr ? formatZupBranchShort(zr.zup_department, 'ru') || zr.zup_department : '') ||
+          String(matchedEba?.departman || ''),
+        permitCategory,
+        dismissalDateSource,
+        ebaMatched: Boolean(matchedEba),
+        inn: String(zr?.inn || matchedEba?.inn_no || '').trim(),
+        snils: String(zr?.snils || '').trim(),
+        contractNo: String(zr?.contract_no || rawEba['İş Sözleşmesi No'] || '').trim(),
+        contractDate,
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      metadata: {
+        mode,
+        todayRu,
+        requestedCount: rawSicils.length,
+        foundCount: results.length,
+        defaultedToTodayCount,
+        notFoundSicils,
+      },
+      data: results,
+    });
+  } catch {
+    return NextResponse.json(
+      { success: false, error: 'Failed to lookup pasted sicils' },
+      { status: 500 }
+    );
+  }
+}
