@@ -31,6 +31,8 @@ import {
   UserMinus,
   RefreshCw,
   FileText,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -408,26 +410,49 @@ export default function GosuslugiDismissalPanel({
   const [queueFilter, setQueueFilter] = useState<QueueFilterMode>('all');
   const [isLoadingDb, setIsLoadingDb] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [isRefreshingServer, setIsRefreshingServer] = useState(false);
+  const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  const [showServerArchive, setShowServerArchive] = useState(true);
+  const [serverSearchQuery, setServerSearchQuery] = useState('');
   const [serverSubmissions, setServerSubmissions] = useState<Record<string, any>>({});
+  const [serverSubmittedList, setServerSubmittedList] = useState<any[]>([]);
+  const lastPushedBridgeSigRef = useRef<string>('');
+  const uploadedBridgePdfsRef = useRef<Set<string>>(new Set());
 
-  const fetchServerSubmissions = async () => {
+  const fetchServerSubmissions = async (showSpinner = false) => {
+    if (showSpinner) setIsRefreshingServer(true);
     try {
-      const res = await fetch(`/api/gosuslugi/submissions?type=${encodeURIComponent(notificationMode)}`);
+      const res = await fetch(`/api/gosuslugi/submissions?type=${encodeURIComponent(notificationMode)}`, {
+        cache: 'no-store',
+      });
       const json = await res.json();
-      const list = Array.isArray(json?.records) ? json.records : Array.isArray(json?.submissions) ? json.submissions : [];
+      const list = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.records)
+        ? json.records
+        : Array.isArray(json?.submissions)
+        ? json.submissions
+        : [];
+      setServerSubmittedList(list);
       const map: Record<string, any> = {};
       for (const item of list) {
         const k = String(item?.sicil_no || item?.sicil || '').trim();
-        if (k) map[k] = item;
+        if (k && !map[k]) map[k] = item;
       }
       setServerSubmissions(map);
     } catch {
       // ignore transient network errors
+    } finally {
+      if (showSpinner) setIsRefreshingServer(false);
     }
   };
 
   useEffect(() => {
     fetchServerSubmissions();
+    const timer = setInterval(() => {
+      fetchServerSubmissions();
+    }, 20000);
+    return () => clearInterval(timer);
   }, [notificationMode]);
 
   const prevBridgeRunningRef = useRef<boolean>(false);
@@ -437,6 +462,138 @@ export default function GosuslugiDismissalPanel({
     }
     prevBridgeRunningRef.current = Boolean(bridgeStatus.running);
   }, [bridgeStatus.running, notificationMode]);
+
+  // Fail-safe Browser -> Central Server auto-sync for Hiring/Dismissal submissions & PDFs
+  // Works even if a PC is running an older local RPA agent!
+  useEffect(() => {
+    const rawSubs = bridgeStatus.submissions;
+    const subsArr = Array.isArray(rawSubs)
+      ? rawSubs
+      : rawSubs && typeof rawSubs === 'object'
+      ? Object.values(rawSubs)
+      : [];
+
+    const modeSubs: any[] = [];
+    const seenSicils = new Set<string>();
+    for (const s of subsArr) {
+      if (!s || typeof s !== 'object') continue;
+      const sType = String(s.notification_type || '').toLowerCase().trim();
+      if (sType !== notificationMode) continue;
+      const sic = String(s.sicil || s.sicil_no || '').trim();
+      if (!sic) continue;
+      seenSicils.add(sic);
+      modeSubs.push(s);
+    }
+
+    // Also capture completed_codes from current run (even if older robot didn't emit APPLICATION_REGISTERED)
+    if (bridgeStatus.mode === notificationMode && Array.isArray(bridgeStatus.completed_codes)) {
+      for (const codeRaw of bridgeStatus.completed_codes) {
+        const sic = String(codeRaw || '').trim();
+        if (!sic || seenSicils.has(sic)) continue;
+        const matchedW = workers.find((w) => w.sicil === sic || w.code === sic);
+        if (!matchedW) continue;
+        seenSicils.add(sic);
+        modeSubs.push({
+          sicil_no: matchedW.sicil,
+          worker_name: `${matchedW.lastName && matchedW.lastName !== '.' ? matchedW.lastName : ''} ${matchedW.firstName}`.trim(),
+          citizenship: matchedW.citizenship || '',
+          notification_type: notificationMode,
+          period_code: isHiring ? matchedW.hireDate || '' : matchedW.dismissalDate || '',
+          application_no: matchedW.applicationNo || '',
+          gosuslugi_status: matchedW.gosuslugiStatus || 'Заявление зарегистрировано',
+          status_detail: matchedW.statusDetail || '',
+          pdf_filename: matchedW.pdfFilename || '',
+          status_pdf_filename: matchedW.statusPdfFilename || '',
+          submitted_at: matchedW.submittedAt || '',
+        });
+      }
+    }
+
+    if (modeSubs.length === 0) return;
+
+    const sig = modeSubs
+      .map(
+        (s) =>
+          `${s.sicil_no || s.sicil || ''}|${s.period_code || ''}|${s.application_no || ''}|${s.gosuslugi_status || ''}|${s.status_detail || ''}|${s.pdf_filename || ''}|${s.status_pdf_filename || ''}`
+      )
+      .sort()
+      .join('||');
+
+    if (sig === lastPushedBridgeSigRef.current) return;
+    lastPushedBridgeSigRef.current = sig;
+
+    const pushToServer = async () => {
+      try {
+        const recordsPayload = modeSubs.map((s) => ({
+          sicil_no: String(s.sicil_no || s.sicil || '').trim(),
+          worker_name: String(s.worker_name || '').trim(),
+          citizenship: String(s.citizenship || '').trim(),
+          notification_type: notificationMode,
+          period_code: String(s.period_code || '').trim(),
+          application_no: String(s.application_no || '').trim(),
+          gosuslugi_status: String(s.gosuslugi_status || 'Заявление зарегистрировано').trim(),
+          status_detail: String(s.status_detail || '').trim(),
+          pdf_filename: String(s.pdf_filename || '').trim(),
+          status_pdf_filename: String(s.status_pdf_filename || '').trim(),
+          submitted_at: String(s.submitted_at || '').trim(),
+          checked_at: String(s.checked_at || s.status_checked_at || '').trim(),
+        }));
+        await fetch('/api/gosuslugi/submissions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ records: recordsPayload }),
+        });
+
+        // Also upload any local receipt PDF or A4 status PDF from bridge to central server
+        if (bridgeStatus.status === 'online' && activeBridgeUrl) {
+          for (const rec of recordsPayload) {
+            for (const isStatusPdf of [false, true]) {
+              const fn = isStatusPdf ? rec.status_pdf_filename : rec.pdf_filename;
+              if (!fn) continue;
+              const uploadKey = `${rec.sicil_no}|${fn}`;
+              if (uploadedBridgePdfsRef.current.has(uploadKey)) continue;
+              uploadedBridgePdfsRef.current.add(uploadKey);
+              try {
+                const pdfRes = await fetch(`${activeBridgeUrl}/pdf-base64?file=${encodeURIComponent(fn)}`, {
+                  cache: 'no-store',
+                });
+                if (!pdfRes.ok) {
+                  uploadedBridgePdfsRef.current.delete(uploadKey);
+                  continue;
+                }
+                const pdfJson = await pdfRes.json();
+                if (!pdfJson?.pdf_base64) {
+                  uploadedBridgePdfsRef.current.delete(uploadKey);
+                  continue;
+                }
+                await fetch('/api/gosuslugi/pdf', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    filename: pdfJson.filename || fn,
+                    pdf_base64: pdfJson.pdf_base64,
+                    application_no: rec.application_no,
+                    sicil_no: rec.sicil_no,
+                    notification_type: notificationMode,
+                    period_code: rec.period_code,
+                    gosuslugi_status: rec.gosuslugi_status,
+                    is_screenshot: isStatusPdf,
+                  }),
+                });
+              } catch {
+                uploadedBridgePdfsRef.current.delete(uploadKey);
+              }
+            }
+          }
+        }
+        fetchServerSubmissions();
+      } catch {
+        // non-fatal
+      }
+    };
+
+    pushToServer();
+  }, [bridgeStatus.submissions, bridgeStatus.completed_codes, bridgeStatus.mode, bridgeStatus.status, activeBridgeUrl, notificationMode, isHiring, workers]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1301,7 +1458,8 @@ export default function GosuslugiDismissalPanel({
 
   const handleCheckStatuses = async (
     captureScreenshots: boolean,
-    singleWorker?: GosuslugiDismissalWorkerRecord
+    singleWorker?: GosuslugiDismissalWorkerRecord,
+    serverRecordsOverride?: any[]
   ) => {
     if (bridgeStatus.status !== 'online') {
       onShowAgentGuide();
@@ -1313,12 +1471,79 @@ export default function GosuslugiDismissalPanel({
       );
       return;
     }
-    const targetList = singleWorker
-      ? [singleWorker]
-      : syncedWorkers.filter(
+
+    let checkRecords: any[] = [];
+    if (Array.isArray(serverRecordsOverride) && serverRecordsOverride.length > 0) {
+      checkRecords = serverRecordsOverride.map((r) => ({
+        sicil: String(r.sicil_no || r.sicil || '').trim(),
+        sicil_no: String(r.sicil_no || r.sicil || '').trim(),
+        worker_name: String(r.worker_name || '').trim(),
+        application_no: String(r.application_no || '').trim(),
+        notification_type: notificationMode,
+        period_code: String(r.period_code || '').trim(),
+        gosuslugi_status: String(r.gosuslugi_status || 'Заявление зарегистрировано').trim(),
+        pdf_filename: String(r.pdf_filename || '').trim(),
+        status_pdf_filename: String(r.status_pdf_filename || '').trim(),
+        submitted_at: String(r.submitted_at || '').trim(),
+      }));
+    } else if (singleWorker) {
+      checkRecords = [
+        {
+          sicil: singleWorker.sicil,
+          sicil_no: singleWorker.sicil,
+          worker_name: `${singleWorker.lastName && singleWorker.lastName !== '.' ? singleWorker.lastName : ''} ${singleWorker.firstName}`.trim(),
+          application_no: singleWorker.applicationNo || '',
+          notification_type: notificationMode,
+          period_code: isHiring ? singleWorker.hireDate || '' : singleWorker.dismissalDate || '',
+          gosuslugi_status: singleWorker.gosuslugiStatus || 'Заявление зарегистрировано',
+          pdf_filename: singleWorker.pdfFilename || '',
+          status_pdf_filename: singleWorker.statusPdfFilename || '',
+          submitted_at: singleWorker.submittedAt || '',
+        },
+      ];
+    } else {
+      const fromTable = syncedWorkers.filter(
         (w) => Boolean(w.applicationNo) || w.status === 'success' || w.alreadyNotified
       );
-    if (targetList.length === 0) {
+      const seen = new Set<string>();
+      for (const w of fromTable) {
+        const key = `${w.sicil}|${isHiring ? w.hireDate || '' : w.dismissalDate || ''}`;
+        seen.add(key);
+        checkRecords.push({
+          sicil: w.sicil,
+          sicil_no: w.sicil,
+          worker_name: `${w.lastName && w.lastName !== '.' ? w.lastName : ''} ${w.firstName}`.trim(),
+          application_no: w.applicationNo || '',
+          notification_type: notificationMode,
+          period_code: isHiring ? w.hireDate || '' : w.dismissalDate || '',
+          gosuslugi_status: w.gosuslugiStatus || 'Заявление зарегистрировано',
+          pdf_filename: w.pdfFilename || '',
+          status_pdf_filename: w.statusPdfFilename || '',
+          submitted_at: w.submittedAt || '',
+        });
+      }
+      for (const r of serverSubmittedList) {
+        const sic = String(r.sicil_no || r.sicil || '').trim();
+        const per = String(r.period_code || '').trim();
+        const key = `${sic}|${per}`;
+        if (!sic || seen.has(key)) continue;
+        seen.add(key);
+        checkRecords.push({
+          sicil: sic,
+          sicil_no: sic,
+          worker_name: String(r.worker_name || '').trim(),
+          application_no: String(r.application_no || '').trim(),
+          notification_type: notificationMode,
+          period_code: per,
+          gosuslugi_status: String(r.gosuslugi_status || 'Заявление зарегистрировано').trim(),
+          pdf_filename: String(r.pdf_filename || '').trim(),
+          status_pdf_filename: String(r.status_pdf_filename || '').trim(),
+          submitted_at: String(r.submitted_at || '').trim(),
+        });
+      }
+    }
+
+    if (checkRecords.length === 0) {
       showNotice(
         'info',
         lang === 'ru'
@@ -1329,24 +1554,13 @@ export default function GosuslugiDismissalPanel({
     }
     setIsCheckingStatus(true);
     try {
-      const checkRecords = targetList.map((w) => ({
-        sicil: w.sicil,
-        sicil_no: w.sicil,
-        worker_name: `${w.lastName && w.lastName !== '.' ? w.lastName : ''} ${w.firstName}`.trim(),
-        application_no: w.applicationNo || '',
-        notification_type: notificationMode,
-        period_code: isHiring ? w.hireDate || '' : w.dismissalDate || '',
-        gosuslugi_status: w.gosuslugiStatus || 'Заявление зарегистрировано',
-        pdf_filename: w.pdfFilename || '',
-        status_pdf_filename: w.statusPdfFilename || '',
-        submitted_at: w.submittedAt || '',
-      }));
+      const isSingleMode = Boolean(singleWorker) || (Array.isArray(serverRecordsOverride) && serverRecordsOverride.length === 1);
       const res = await fetch(`${activeBridgeUrl}/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: captureScreenshots || singleWorker ? 'check_status_single' : 'check_status_fast',
-          search_scope: singleWorker ? 'all_from_start' : 'pending_only',
+          mode: captureScreenshots || isSingleMode ? 'check_status_single' : 'check_status_fast',
+          search_scope: isSingleMode ? 'all_from_start' : 'pending_only',
           capture_screenshots: captureScreenshots,
           skip_central_merge: true,
           records: checkRecords,
@@ -1374,6 +1588,86 @@ export default function GosuslugiDismissalPanel({
     } finally {
       setIsCheckingStatus(false);
     }
+  };
+
+  const handleDownloadServerPdfZip = async (pdfType: 'receipt' | 'status') => {
+    const filenames = serverSubmittedList
+      .map((r) => String(pdfType === 'status' ? r.status_pdf_filename || '' : r.pdf_filename || '').trim())
+      .filter(Boolean);
+    const appNos = serverSubmittedList
+      .map((r) => String(r.application_no || '').trim())
+      .filter(Boolean);
+    if (filenames.length === 0 && appNos.length === 0) {
+      showNotice(
+        'info',
+        lang === 'ru'
+          ? 'На сервере пока нет загруженных PDF для скачивания.'
+          : 'Sunucuda indirilecek PDF henüz bulunmuyor.'
+      );
+      return;
+    }
+    setIsDownloadingZip(true);
+    try {
+      const res = await fetch('/api/gosuslugi/pdf/zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: pdfType,
+          notification_type: notificationMode,
+          filenames,
+          appNos,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showNotice('error', err?.message || 'PDF ZIP indirilemedi.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateTag = new Date().toISOString().slice(0, 10);
+      a.download = `Pondera_${isHiring ? 'Hiring' : 'Dismissal'}_${pdfType === 'status' ? 'A4_Status' : 'Receipts'}_${dateTag}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      showNotice(
+        'success',
+        lang === 'ru' ? 'ZIP-архив PDF скачан!' : 'PDF ZIP arşivi indirildi!'
+      );
+    } catch {
+      showNotice('error', 'PDF ZIP indirme hatası.');
+    } finally {
+      setIsDownloadingZip(false);
+    }
+  };
+
+  const handleExportServerSubmissionsExcel = () => {
+    if (serverSubmittedList.length === 0) return;
+    const rows = serverSubmittedList.map((r, idx) => ({
+      '№': idx + 1,
+      'Сиджил': r.sicil_no || '',
+      'ФИО': r.worker_name || '',
+      'Гражданство': r.citizenship || '',
+      'Тип': isHiring ? 'Приём на работу' : 'Увольнение',
+      'Дата события': r.period_code || '',
+      'Заявка №': r.application_no || '',
+      'Статус Госуслуг': r.gosuslugi_status || '',
+      'Детали / Причина отказа': r.status_detail || '',
+      'PDF квитанция': r.pdf_filename || '',
+      'A4 Статус PDF': r.status_pdf_filename || '',
+      'Отправлено': r.submitted_at || '',
+      'Проверено': r.checked_at || '',
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, isHiring ? 'Прием_Отправленные' : 'Увольнение_Отправленные');
+    XLSX.writeFile(
+      wb,
+      `Pondera_Gosuslugi_${isHiring ? 'Hiring' : 'Dismissal'}_Server_${new Date().toISOString().slice(0, 10)}.xlsx`
+    );
   };
 
   const handleStopRobot = async () => {
@@ -1629,7 +1923,11 @@ export default function GosuslugiDismissalPanel({
               <>
                 <button
                   onClick={() => handleCheckStatuses(false)}
-                  disabled={isCheckingStatus || bridgeStatus.running || (sentCount === 0 && alreadyNotifiedCount === 0)}
+                  disabled={
+                    isCheckingStatus ||
+                    bridgeStatus.running ||
+                    (sentCount === 0 && alreadyNotifiedCount === 0 && serverSubmittedList.length === 0)
+                  }
                   className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/70 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-xs font-bold transition-all cursor-pointer disabled:opacity-45"
                   title={
                     lang === 'ru'
@@ -1642,7 +1940,11 @@ export default function GosuslugiDismissalPanel({
                 </button>
                 <button
                   onClick={() => handleCheckStatuses(true)}
-                  disabled={isCheckingStatus || bridgeStatus.running || (sentCount === 0 && alreadyNotifiedCount === 0)}
+                  disabled={
+                    isCheckingStatus ||
+                    bridgeStatus.running ||
+                    (sentCount === 0 && alreadyNotifiedCount === 0 && serverSubmittedList.length === 0)
+                  }
                   className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 text-violet-800 dark:text-violet-200 border border-violet-200 dark:border-violet-800 text-xs font-bold transition-all cursor-pointer disabled:opacity-45"
                   title={
                     lang === 'ru'
@@ -2011,6 +2313,310 @@ export default function GosuslugiDismissalPanel({
         </div>
       )}
 
+      {/* Central Server Archive: All Submitted Notifications across ALL PCs (VKS-style) */}
+      <div className="bg-white dark:bg-[#131C31] rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 shadow-xs overflow-hidden">
+        <div className="px-4 py-3 bg-gradient-to-r from-indigo-50/90 via-white to-teal-50/70 dark:from-indigo-950/50 dark:via-[#131C31] dark:to-teal-950/30 border-b border-indigo-100 dark:border-indigo-900/50 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowServerArchive((v) => !v)}
+              className="flex items-center gap-2 text-left cursor-pointer"
+            >
+              <span className="inline-flex items-center justify-center w-7 h-7 rounded-xl bg-indigo-600 text-white shadow-xs">
+                <Database className="w-4 h-4" />
+              </span>
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <span>
+                    {isHiring
+                      ? lang === 'ru'
+                        ? 'Отправленные уведомления о приёме (База сервера)'
+                        : 'Gönderilmiş İşe Alım Bildirimleri (Merkezi Sunucu)'
+                      : lang === 'ru'
+                      ? 'Отправленные уведомления об увольнении (База сервера)'
+                      : 'Gönderilmiş İşten Çıkış Bildirimleri (Merkezi Sunucu)'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold">
+                    {serverSubmittedList.length}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  {lang === 'ru'
+                    ? 'Все заявки со всех ПК: Заявка №, статус МВД, PDF квитанции и A4 статус-PDF'
+                    : 'Tüm bilgisayarlardan gönderilen başvurular: Заявка №, MVD durumu, PDF dekont ve A4 statü PDF'}
+                </div>
+              </div>
+            </button>
+
+            {serverSubmittedList.length > 0 && (() => {
+              const okazanaCnt = serverSubmittedList.filter((r) => /оказан|исполнен/i.test(String(r.gosuslugi_status || ''))).length;
+              const refusedCnt = serverSubmittedList.filter((r) => /отказ|ошибк|не найден/i.test(String(r.gosuslugi_status || ''))).length;
+              const pendingCnt = serverSubmittedList.length - okazanaCnt - refusedCnt;
+              const pdfCnt = serverSubmittedList.filter((r) => Boolean(r.pdf_filename)).length;
+              const a4Cnt = serverSubmittedList.filter((r) => Boolean(r.status_pdf_filename)).length;
+              return (
+                <div className="flex items-center gap-1.5 flex-wrap text-[10.5px] font-bold">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    ✓ Оказана: {okazanaCnt}
+                  </span>
+                  {refusedCnt > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                      ✕ Отказ/Ошиб.: {refusedCnt}
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                    ⏳ {lang === 'ru' ? 'В работе' : 'Bekleyen'}: {pendingCnt}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                    PDF: {pdfCnt}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-violet-50 dark:bg-violet-950 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800">
+                    A4: {a4Cnt}
+                  </span>
+                </div>
+              );
+            })()}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => fetchServerSubmissions(true)}
+              disabled={isRefreshingServer}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingServer ? 'animate-spin' : ''}`} />
+              <span>{lang === 'ru' ? 'Обновить' : 'Yenile'}</span>
+            </button>
+            {serverSubmittedList.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleCheckStatuses(false, undefined, serverSubmittedList)}
+                  disabled={isCheckingStatus || bridgeStatus.running}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold cursor-pointer disabled:opacity-45"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Проверить статусы' : 'Statü Sorgula'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCheckStatuses(true, undefined, serverSubmittedList)}
+                  disabled={isCheckingStatus || bridgeStatus.running}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/70 text-violet-800 dark:text-violet-200 border border-violet-200 dark:border-violet-800 text-[11px] font-bold cursor-pointer disabled:opacity-45"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Статусы + PDF/A4' : 'Statü + PDF/A4'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadServerPdfZip('receipt')}
+                  disabled={isDownloadingZip}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[11px] font-bold cursor-pointer disabled:opacity-45"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>PDF ZIP</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadServerPdfZip('status')}
+                  disabled={isDownloadingZip}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-[11px] font-bold cursor-pointer disabled:opacity-45"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>A4 ZIP</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportServerSubmissionsExcel}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Excel</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowServerArchive((v) => !v)}
+              className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 cursor-pointer"
+            >
+              {showServerArchive ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        {showServerArchive && (
+          <div>
+            {serverSubmittedList.length === 0 ? (
+              <div className="px-4 py-4 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
+                <span>
+                  {lang === 'ru'
+                    ? 'В центральной базе сервера пока нет сохранённых отправленных уведомлений этого типа. Как только робот отправит заявку (или обновите RPA-агент), все записи, Заявка № и PDF автоматически появятся здесь.'
+                    : 'Merkezi sunucuda bu türe ait kayıtlı gönderilmiş bildirim henüz yok. Robot başvuru gönderdiğinde (veya gönderim yapan PC güncel ajana / sayfaya geçtiğinde) tüm Заявка №, statüler ve PDF dosyaları burada otomatik listelenir.'}
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="px-4 py-2 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="relative w-72">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={serverSearchQuery}
+                      onChange={(e) => setServerSearchQuery(e.target.value)}
+                      placeholder={
+                        lang === 'ru'
+                          ? 'Поиск по ФИО, сиджилу, № заявки, статусу...'
+                          : 'Ad, sicil, Заявка № veya statü ara...'
+                      }
+                      className="w-full pl-8 pr-3 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'ru' ? 'Автообновление каждые 20 сек.' : 'Her 20 sn otomatik yenilenir'}
+                  </span>
+                </div>
+                <div className="overflow-x-auto max-h-[340px]">
+                  <table className="w-full text-left text-xs whitespace-nowrap">
+                    <thead className="bg-slate-50 dark:bg-slate-900/90 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] tracking-wider sticky top-0 z-10 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2 px-3">#</th>
+                        <th className="py-2 px-3">{lang === 'ru' ? 'Таб. №' : 'Sicil'}</th>
+                        <th className="py-2 px-3">{lang === 'ru' ? 'ФИО' : 'Ad Soyad'}</th>
+                        <th className="py-2 px-3">{lang === 'ru' ? 'Гражданство' : 'Uyruk'}</th>
+                        <th className="py-2 px-3">{isHiring ? (lang === 'ru' ? 'Дата приёма' : 'Giriş Tarihi') : (lang === 'ru' ? 'Дата увольн.' : 'Çıkış Tarihi')}</th>
+                        <th className="py-2 px-3">{lang === 'ru' ? 'Заявка №' : 'Заявка №'}</th>
+                        <th className="py-2 px-3 min-w-[210px]">{lang === 'ru' ? 'Статус Госуслуг' : 'Gosuslugi Durumu'}</th>
+                        <th className="py-2 px-3">{lang === 'ru' ? 'PDF / A4' : 'PDF / A4'}</th>
+                        <th className="py-2 px-3">{lang === 'ru' ? 'Отправлено / Проверено' : 'Gönderim / Kontrol'}</th>
+                        <th className="py-2 px-3 text-right">{lang === 'ru' ? 'Проверка' : 'Sorgula'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {serverSubmittedList
+                        .filter((r) => {
+                          if (!serverSearchQuery.trim()) return true;
+                          const q = serverSearchQuery.toLowerCase();
+                          return (
+                            String(r.sicil_no || '').toLowerCase().includes(q) ||
+                            String(r.worker_name || '').toLowerCase().includes(q) ||
+                            String(r.application_no || '').toLowerCase().includes(q) ||
+                            String(r.gosuslugi_status || '').toLowerCase().includes(q) ||
+                            String(r.status_detail || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((r, idx) => {
+                          const st = String(r.gosuslugi_status || 'Заявление зарегистрировано');
+                          const isOk = /оказан|исполнен/i.test(st);
+                          const isRef = /отказ|ошибк|не найден/i.test(st);
+                          return (
+                            <tr
+                              key={`${r.id || idx}-${r.sicil_no}-${r.application_no}`}
+                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                            >
+                              <td className="py-2 px-3 text-slate-400 font-mono">{idx + 1}</td>
+                              <td className="py-2 px-3 font-mono font-bold text-slate-900 dark:text-white">
+                                {r.sicil_no || '—'}
+                              </td>
+                              <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                                {r.worker_name || '—'}
+                              </td>
+                              <td className="py-2 px-3 text-slate-700 dark:text-slate-300">
+                                {r.citizenship || '—'}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300">
+                                {r.period_code || '—'}
+                              </td>
+                              <td className="py-2 px-3 font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                                {r.application_no ? `№ ${r.application_no}` : <span className="text-amber-600">—</span>}
+                              </td>
+                              <td className="py-2 px-3">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                    isOk
+                                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                      : isRef
+                                      ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                      : 'bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                  }`}
+                                >
+                                  {st}
+                                </span>
+                                {r.status_detail && (
+                                  <div
+                                    className="text-[10px] text-rose-600 dark:text-rose-400 truncate max-w-[230px] mt-0.5"
+                                    title={r.status_detail}
+                                  >
+                                    {r.status_detail}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3">
+                                <div className="flex items-center gap-1.5">
+                                  {r.pdf_filename ? (
+                                    <a
+                                      href={`/api/gosuslugi/pdf?file=${encodeURIComponent(r.pdf_filename)}&type=${encodeURIComponent(notificationMode)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold"
+                                      title={r.pdf_filename}
+                                    >
+                                      <FileText className="w-3 h-3" />
+                                      PDF
+                                    </a>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-400">PDF —</span>
+                                  )}
+                                  {r.status_pdf_filename ? (
+                                    <a
+                                      href={`/api/gosuslugi/pdf?file=${encodeURIComponent(r.status_pdf_filename)}&screenshot=1&type=${encodeURIComponent(notificationMode)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-violet-50 hover:bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-[10px] font-bold"
+                                      title={r.status_pdf_filename}
+                                    >
+                                      <FileText className="w-3 h-3" />
+                                      A4
+                                    </a>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-400">A4 —</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[10.5px] text-slate-600 dark:text-slate-400">
+                                <div>{r.submitted_at || '—'}</div>
+                                {r.checked_at && (
+                                  <div className="text-[9.5px] text-slate-400">↻ {r.checked_at}</div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCheckStatuses(true, undefined, [r])}
+                                  disabled={bridgeStatus.running || isCheckingStatus}
+                                  className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-40 cursor-pointer"
+                                  title={
+                                    lang === 'ru'
+                                      ? 'Проверить статус и скачать PDF/A4 для этой заявки'
+                                      : 'Bu başvuru için statü sorgula ve PDF/A4 indir'
+                                  }
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Workers Table */}
       <div className="bg-white dark:bg-[#131C31] rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="overflow-x-auto max-h-[500px]">
@@ -2140,7 +2746,7 @@ export default function GosuslugiDismissalPanel({
                                     <div className="flex items-center gap-1 flex-wrap pt-0.5">
                                       {w.pdfFilename && (
                                         <a
-                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.pdfFilename)}`}
+                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.pdfFilename)}&type=${encodeURIComponent(notificationMode)}`}
                                           target="_blank"
                                           rel="noopener noreferrer"
                                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-bold"
@@ -2152,7 +2758,7 @@ export default function GosuslugiDismissalPanel({
                                       )}
                                       {w.statusPdfFilename && (
                                         <a
-                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.statusPdfFilename)}`}
+                                          href={`/api/gosuslugi/pdf?file=${encodeURIComponent(w.statusPdfFilename)}&screenshot=1&type=${encodeURIComponent(notificationMode)}`}
                                           target="_blank"
                                           rel="noopener noreferrer"
                                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 hover:bg-violet-200 dark:bg-violet-900/60 text-violet-800 dark:text-violet-200 text-[10px] font-bold"

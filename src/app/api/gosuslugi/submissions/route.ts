@@ -492,6 +492,8 @@ export async function GET(request: Request) {
     for (const r of rows) {
       const sic = String(r.sicil_no || '').trim();
       const appNo = String(r.application_no || '').trim();
+      const rowType = String(r.notification_type || 'vks_salary').toLowerCase();
+      const isVksRow = rowType === 'vks_salary' || rowType === 'vks';
       const rawPdf = String(r.pdf_filename || '').trim();
       const rawStPdf = String(r.status_pdf_filename || '').trim();
 
@@ -499,7 +501,7 @@ export async function GET(request: Request) {
         [
           !rawPdf.toUpperCase().includes('_STATUS_A4') ? rawPdf : '',
           appNo ? receiptPdfByAppNo.get(appNo) || '' : '',
-          sic ? receiptPdfBySicil.get(sic) || '' : '',
+          isVksRow && sic ? receiptPdfBySicil.get(sic) || '' : '',
         ].find(
           (cand) =>
             Boolean(cand) &&
@@ -511,7 +513,7 @@ export async function GET(request: Request) {
         [
           rawStPdf,
           appNo ? statusPdfByAppNo.get(appNo) || '' : '',
-          sic ? statusPdfBySicil.get(sic) || '' : '',
+          isVksRow && sic ? statusPdfBySicil.get(sic) || '' : '',
           rawPdf.toUpperCase().includes('_STATUS_A4') ? rawPdf : '',
         ].find((cand) => Boolean(cand) && doesPdfMatchApp(cand, appNo)) || '';
     }
@@ -851,7 +853,11 @@ export async function POST(request: Request) {
 
       const notifType = String(item.notification_type || item.notificationType || 'vks_salary').trim().toLowerCase();
       const rawItemPeriod = String(item.period_code || item.periodCode || '').trim();
-      const periodCode = rawItemPeriod || quarterOverview.activeQuarter;
+      const periodCode =
+        rawItemPeriod ||
+        (notifType === 'vks_salary'
+          ? quarterOverview.activeQuarter
+          : `${nowStr.slice(8, 10)}.${nowStr.slice(5, 7)}.${nowStr.slice(0, 4)}`);
       const workerName = String(item.worker_name || item.workerName || '')
         .replace(/^\d+[а-яА-Яa-zA-Z]?\s+/, '')
         .trim();
@@ -937,9 +943,10 @@ export async function POST(request: Request) {
         existingRow && appNo && String(existingRow.application_no || '').trim() === appNo
       );
 
-      // 1. Skip old refused/re-opened/errored application_no that was explicitly archived for re-sending
+      // 1. Skip old refused/re-opened/errored application_no that was explicitly archived for re-sending (VKS only)
       // (unless it is the currently active application_no in gosuslugi_submissions, or МВД approved it as 'Услуга оказана', or adminForceOverride is set)
       if (
+        notifType === 'vks_salary' &&
         !adminForceOverride &&
         !isUpdatingCurrentActiveApp &&
         appNo &&
@@ -949,9 +956,8 @@ export async function POST(request: Request) {
         continue;
       }
 
-      // 1b. Skip old errored/refused/stale-registered record from a PC's local bridge state if this sicil was already archived/re-opened,
-      // EXCEPT when updating the currently active application_no, or when appNo is a newer 10-digit Gosuslugi application number (> max_archived_app_no) or 'Услуга оказана'.
-      if (!adminForceOverride && !isUpdatingCurrentActiveApp && sicil && normalizedStatus !== 'Услуга оказана') {
+      // 1b. Skip old errored/refused/stale-registered record from a PC's local bridge state if this sicil was already archived/re-opened (VKS only)
+      if (notifType === 'vks_salary' && !adminForceOverride && !isUpdatingCurrentActiveApp && sicil && normalizedStatus !== 'Услуга оказана') {
         const archInfo = checkArchivedSicilStmt.get(sicil) as
           | { max_archived_at?: string; max_submitted_at?: string; max_archived_app_no?: string }
           | undefined;

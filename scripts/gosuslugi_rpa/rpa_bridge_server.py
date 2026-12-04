@@ -327,7 +327,7 @@ def _ensure_pdf_upload_workers():
             item = PDF_UPLOAD_QUEUE.get()
             if item is None:
                 break
-            lp, fn, app_no, sicil_no = item
+            lp, fn, app_no, sicil_no, notif_type, period_code = item
             try:
                 if fn not in UPLOADED_PDFS_SET and lp.exists():
                     raw_bytes = lp.read_bytes()
@@ -338,6 +338,8 @@ def _ensure_pdf_upload_workers():
                             "pdf_base64": b64_str,
                             "application_no": app_no,
                             "sicil_no": sicil_no,
+                            "notification_type": notif_type,
+                            "period_code": period_code,
                             "is_screenshot": "_status_a4" in lp.name.lower(),
                         }).encode("utf-8")
                         req = urllib.request.Request(
@@ -379,7 +381,7 @@ def fetch_central_existing_pdfs():
         with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                rows = data.get("records") or data.get("submissions") or []
+                rows = data.get("data") or data.get("records") or data.get("submissions") or []
                 added = False
                 with PDF_UPLOAD_LOCK:
                     for r in rows:
@@ -403,6 +405,8 @@ def upload_pdf_to_central_server_async(entry: dict):
     _ensure_pdf_upload_workers()
     app_no = str(entry.get("application_no") or "").strip()
     sicil_no = str(entry.get("sicil_no") or entry.get("sicil") or "").strip()
+    notif_type = str(entry.get("notification_type") or "").strip().lower()
+    period_code = str(entry.get("period_code") or "").strip()
     for field_name in ("pdf_filename", "status_pdf_filename"):
         pdf_filename = os.path.basename(str(entry.get(field_name) or "").strip())
         if not pdf_filename:
@@ -418,7 +422,7 @@ def upload_pdf_to_central_server_async(entry: dict):
                 continue
             PENDING_PDF_UPLOADS.add(pdf_filename)
             PENDING_PDF_UPLOADS.add(local_path.name)
-        PDF_UPLOAD_QUEUE.put((local_path, pdf_filename, app_no, sicil_no))
+        PDF_UPLOAD_QUEUE.put((local_path, pdf_filename, app_no, sicil_no, notif_type, period_code))
 
 
 def sync_submission_to_central_server_async(entry: dict):

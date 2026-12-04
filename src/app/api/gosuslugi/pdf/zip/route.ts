@@ -150,7 +150,8 @@ function collectPdfFiles(
       if (pdfType === 'status' && !isStatus) return false;
       const mSic = f.match(/^(\d{4,8})_/);
       const mApp = f.match(/([789]\d{9})/);
-      if (mSic && mApp) {
+      const isNonVksFile = /_(Прием|Приём|Увольнение|Регистрация)/i.test(f);
+      if (!isNonVksFile && mSic && mApp) {
         const curActiveApp = activeAppBySicil.get(mSic[1]);
         if (curActiveApp && curActiveApp !== mApp[1] && Number(curActiveApp) > Number(mApp[1])) {
           if (isStatus) {
@@ -272,9 +273,11 @@ export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
     const rawType = String(body?.type || 'receipt').toLowerCase();
+    const notifType = String(body?.notificationType || body?.notification_type || '').toLowerCase();
+    const isNonSalaryModule = notifType === 'hiring' || notifType === 'dismissal' || notifType === 'registration';
     const pdfType: 'receipt' | 'status' | 'all' =
       rawType === 'status' ? 'status' : rawType === 'all' ? 'all' : 'receipt';
-    if (pdfType !== 'status') {
+    if (pdfType !== 'status' && !isNonSalaryModule) {
       const sessionUser = getSessionUserFromRequest(request);
       if (sessionUser?.role !== 'admin') {
         return NextResponse.json(
@@ -317,10 +320,16 @@ export async function POST(request: Request) {
 
     const zipBuffer = buildZipArchive(files);
     const dateTag = new Date().toISOString().slice(0, 10);
+    const prefix =
+      notifType === 'hiring'
+        ? 'Pondera_Hiring'
+        : notifType === 'dismissal'
+        ? 'Pondera_Dismissal'
+        : 'Pondera_VKS';
     const zipFilename =
       pdfType === 'status'
-        ? `Pondera_VKS_Gosuslugi_Status_PDFs_2026-3_${files.length}adet_${dateTag}.zip`
-        : `Pondera_VKS_Gosuslugi_PDFs_2026-3_${files.length}adet_${dateTag}.zip`;
+        ? `${prefix}_Gosuslugi_Status_A4_PDFs_${files.length}adet_${dateTag}.zip`
+        : `${prefix}_Gosuslugi_PDFs_${files.length}adet_${dateTag}.zip`;
 
     return new NextResponse(new Uint8Array(zipBuffer), {
       status: 200,

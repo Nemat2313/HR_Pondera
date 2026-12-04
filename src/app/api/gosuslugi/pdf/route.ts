@@ -46,11 +46,17 @@ export async function GET(request: Request) {
     const rawFile = searchParams.get('file') || searchParams.get('filename') || '';
     let appNo = searchParams.get('appNo') || searchParams.get('application_no') || '';
     let sicilNo = searchParams.get('sicil') || searchParams.get('sicil_no') || '';
+    const reqNotifType = (searchParams.get('type') || '').toLowerCase();
     const forceDownload = searchParams.get('download') === '1';
     const wantScreenshot = searchParams.get('screenshot') === '1';
     const isExplicitStatusFile = rawFile.toUpperCase().includes('_STATUS_A4');
+    const isNonSalaryNotifFile =
+      reqNotifType === 'hiring' ||
+      reqNotifType === 'dismissal' ||
+      reqNotifType === 'registration' ||
+      /_(Прием|Приём|Увольнение|Регистрация)/i.test(rawFile);
 
-    if (!wantScreenshot && !isExplicitStatusFile && !isAdminSession) {
+    if (!wantScreenshot && !isExplicitStatusFile && !isAdminSession && !isNonSalaryNotifFile) {
       return NextResponse.json(
         {
           success: false,
@@ -277,7 +283,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: false, message: 'PDF dosya adı belirtilmedi.' }, { status: 400 });
     }
 
-    if (!targetFile.toUpperCase().includes('_STATUS_A4') && !isAdminSession) {
+    const isTargetNonSalary =
+      isNonSalaryNotifFile || /_(Прием|Приём|Увольнение|Регистрация)/i.test(targetFile);
+    if (!targetFile.toUpperCase().includes('_STATUS_A4') && !isAdminSession && !isTargetNonSalary) {
       return NextResponse.json(
         {
           success: false,
@@ -322,6 +330,17 @@ export async function POST(request: Request) {
     const applicationNo = String(body?.application_no || '').trim();
     const sicilNo = String(body?.sicil_no || '').trim();
     const incomingStatus = String(body?.gosuslugi_status || '').trim();
+    const rawNotifType = String(body?.notification_type || body?.notificationType || '').trim().toLowerCase();
+    const inferredNotifType =
+      rawNotifType ||
+      (/_(Прием|Приём)/i.test(rawFilename)
+        ? 'hiring'
+        : /_Увольнение/i.test(rawFilename)
+        ? 'dismissal'
+        : /_Регистрация/i.test(rawFilename)
+        ? 'registration'
+        : 'vks_salary');
+    const incomingPeriodCode = String(body?.period_code || body?.periodCode || '').trim();
     const isScreenshot = Boolean(body?.is_screenshot) || rawFilename.toUpperCase().includes('_STATUS_A4');
 
     if (!rawFilename || !pdfBase64) {
@@ -369,11 +388,11 @@ export async function POST(request: Request) {
           if (archRow && !activeRow) isArchivedOrSupersededApp = true;
         } catch { }
       }
-      if (sicilNo && applicationNo && /^\d+$/.test(applicationNo)) {
+      if (inferredNotifType === 'vks_salary' && sicilNo && applicationNo && /^\d+$/.test(applicationNo)) {
         try {
           const latestForSicil = db
-            .prepare('SELECT application_no FROM gosuslugi_submissions WHERE sicil_no = ? AND application_no != "" ORDER BY id DESC LIMIT 1')
-            .get(sicilNo) as { application_no?: string } | undefined;
+            .prepare('SELECT application_no FROM gosuslugi_submissions WHERE sicil_no = ? AND notification_type = ? AND application_no != "" ORDER BY id DESC LIMIT 1')
+            .get(sicilNo, inferredNotifType) as { application_no?: string } | undefined;
           const activeApp = String(latestForSicil?.application_no || '').trim();
           if (activeApp && /^\d+$/.test(activeApp) && Number(activeApp) > Number(applicationNo)) {
             isArchivedOrSupersededApp = true;
@@ -394,8 +413,8 @@ export async function POST(request: Request) {
 
       fs.writeFileSync(fullPath, buffer);
 
-      // Clean up any older _STATUS_A4.pdf files for the same sicilNo that belong to a superseded application_no
-      if (isScreenshot && sicilNo && applicationNo) {
+      // Clean up any older _STATUS_A4.pdf files for the same sicilNo + notification type (never touch VKS PDFs when uploading Hiring/Dismissal!)
+      if (isScreenshot && sicilNo && applicationNo && inferredNotifType === 'vks_salary') {
         try {
           const existingFiles = fs.readdirSync(storageDir);
           for (const ef of existingFiles) {
@@ -403,6 +422,7 @@ export async function POST(request: Request) {
               ef !== safeFilename &&
               ef.startsWith(`${sicilNo}_`) &&
               ef.toUpperCase().includes('_STATUS_A4.PDF') &&
+              !/_(Прием|Приём|Увольнение|Регистрация)/i.test(ef) &&
               !ef.includes(applicationNo)
             ) {
               try {
@@ -468,6 +488,7 @@ export async function POST(request: Request) {
                  checked_at = CASE WHEN ? != '' AND (checked_at IS NULL OR checked_at = '') THEN ? ELSE checked_at END,
                  updated_at = ?
              WHERE sicil_no = ?
+               AND notification_type = ?
                AND (application_no = '' OR application_no = ?)
                AND NOT (? != '' AND CAST(? AS INTEGER) < 8300000000 AND submitted_at >= '2026-10-21 21:00:00')`
           ).run(
@@ -482,6 +503,7 @@ export async function POST(request: Request) {
             nowStr,
             nowStr,
             sicilNo,
+            inferredNotifType,
             applicationNo,
             applicationNo,
             applicationNo
@@ -489,13 +511,18 @@ export async function POST(request: Request) {
           updatedRows += Number(r2?.changes || 0);
         }
         if (updatedRows === 0 && sicilNo && applicationNo) {
+          const fallbackPeriod =
+            incomingPeriodCode ||
+            (inferredNotifType === 'vks_salary'
+              ? '2026-4'
+              : `${nowStr.slice(8, 10)}.${nowStr.slice(5, 7)}.${nowStr.slice(0, 4)}`);
           try {
             db.prepare(
               `INSERT INTO gosuslugi_submissions (
                  sicil_no, worker_name, citizenship, notification_type, period_code,
                  application_no, gosuslugi_status, status_detail, pdf_filename, status_pdf_filename,
                  submitted_at, checked_at, updated_at
-               ) VALUES (?, '', '', 'vks_salary', '2026-3', ?, ?, '', ?, ?, ?, ?, ?)
+               ) VALUES (?, '', '', ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
                ON CONFLICT(sicil_no, notification_type, period_code) DO UPDATE SET
                  pdf_filename = CASE
                    WHEN excluded.pdf_filename != '' AND (gosuslugi_submissions.application_no = '' OR gosuslugi_submissions.application_no = excluded.application_no)
@@ -510,6 +537,8 @@ export async function POST(request: Request) {
                  updated_at = excluded.updated_at`
             ).run(
               sicilNo,
+              inferredNotifType,
+              fallbackPeriod,
               applicationNo,
               incomingStatus || 'Заявление зарегистрировано',
               isScreenshot ? '' : safeFilename,
