@@ -24,6 +24,148 @@ import {
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const VKS_MOSCOW_MVD = 'ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ';
+
+interface VksLookupIndex {
+  exactSicils: Set<string>;
+  normSicils: Set<string>;
+  passports: Set<string>;
+  nameDob: Set<string>;
+}
+
+function loadVksLookupIndex(db: any): VksLookupIndex {
+  const idx: VksLookupIndex = {
+    exactSicils: new Set<string>(),
+    normSicils: new Set<string>(),
+    passports: new Set<string>(),
+    nameDob: new Set<string>(),
+  };
+
+  const ingestRows = (rows: Array<{ sicil_no?: string; worker_json?: string }>) => {
+    for (const r of rows) {
+      const exact = String(r.sicil_no || '').replace(/\.+$/, '').trim().toUpperCase();
+      const norm = normalizeSicilDigits(exact);
+      if (exact) idx.exactSicils.add(exact);
+      if (norm) idx.normSicils.add(norm);
+      if (!r.worker_json) continue;
+      try {
+        const w = JSON.parse(r.worker_json || '{}');
+        const passNo = String(w.passportNumber ?? w['НомерПаспорта'] ?? '').trim();
+        const passSer = String(w.passportSeries ?? w['СерияПаспорта'] ?? '').trim();
+        const pDigits = normalizeDigitsOnly(passNo);
+        const pFull = normalizeDigitsOnly(`${passSer}${passNo}`);
+        if (pDigits.length >= 5) idx.passports.add(pDigits);
+        if (pFull.length >= 6) idx.passports.add(pFull);
+
+        const ln = String(w.lastName ?? w['Фамилия'] ?? '').trim();
+        const fn = String(w.firstName ?? w['Имя'] ?? '').trim();
+        const mn = String(w.middleName ?? w['Отчество'] ?? '').trim();
+        const dob = normalizeDateValue(w.birthDate ?? w['ДатаРождения']);
+        if (dob) {
+          const k2 = normalizeCyrillicName([ln, fn].filter(Boolean).join(' '));
+          const k3 = normalizeCyrillicName([ln, fn, mn].filter(Boolean).join(' '));
+          if (k2) idx.nameDob.add(`${k2}|${dob}`);
+          if (k3) idx.nameDob.add(`${k3}|${dob}`);
+        }
+      } catch {}
+    }
+  };
+
+  for (const tbl of ['gosuslugi_vks_master_list', 'gosuslugi_vks_master_archive']) {
+    try {
+      const exists = db
+        .prepare("SELECT COUNT(*) as c FROM sqlite_master WHERE type='table' AND name=?")
+        .get(tbl) as { c: number } | undefined;
+      if (exists && exists.c > 0) {
+        const rows = db
+          .prepare(`SELECT sicil_no, worker_json FROM ${tbl}`)
+          .all() as Array<{ sicil_no?: string; worker_json?: string }>;
+        ingestRows(rows);
+      }
+    } catch {}
+  }
+
+  return idx;
+}
+
+function isVksTextMarker(raw?: string | null): boolean {
+  const up = String(raw || '').trim().toUpperCase();
+  if (!up) return false;
+  return (
+    up.includes('ВЫСОКОКВАЛИФИЦИРОВАН') ||
+    /(^|[^А-ЯЁA-Z])(ВКС|VKS)([^А-ЯЁA-Z]|$)/.test(up)
+  );
+}
+
+function detectVksWorker(params: {
+  vksIndex: VksLookupIndex;
+  sicil: string;
+  normSicil: string;
+  passportSeries: string;
+  passportNumber: string;
+  lastName: string;
+  firstName: string;
+  middleName: string;
+  dobIso: string;
+  zupRecord?: ZupOfficialRecord;
+  permitCategory?: string;
+  rawEba: Record<string, any>;
+}): { isVks: boolean; vksSource: '' | 'VKS_LIST' | '1C_ZUP' | 'EBA' } {
+  const {
+    vksIndex,
+    sicil,
+    normSicil,
+    passportSeries,
+    passportNumber,
+    lastName,
+    firstName,
+    middleName,
+    dobIso,
+    zupRecord,
+    permitCategory,
+    rawEba,
+  } = params;
+
+  // 1. VKS Master List / Archive match
+  const cleanSicilUp = String(sicil || '').replace(/\.+$/, '').trim().toUpperCase();
+  const pDigits = normalizeDigitsOnly(passportNumber);
+  const pFull = normalizeDigitsOnly(`${passportSeries}${passportNumber}`);
+  const k2 = dobIso ? normalizeCyrillicName([lastName, firstName].filter(Boolean).join(' ')) : '';
+  const k3 = dobIso ? normalizeCyrillicName([lastName, firstName, middleName].filter(Boolean).join(' ')) : '';
+
+  if (
+    (cleanSicilUp && vksIndex.exactSicils.has(cleanSicilUp)) ||
+    (normSicil && vksIndex.normSicils.has(normSicil)) ||
+    (pDigits.length >= 5 && vksIndex.passports.has(pDigits)) ||
+    (pFull.length >= 6 && vksIndex.passports.has(pFull)) ||
+    (dobIso && k2 && vksIndex.nameDob.has(`${k2}|${dobIso}`)) ||
+    (dobIso && k3 && vksIndex.nameDob.has(`${k3}|${dobIso}`))
+  ) {
+    return { isVks: true, vksSource: 'VKS_LIST' };
+  }
+
+  // 2. 1C ZUP Official Work / Tax / Insurance Status
+  if (
+    String(permitCategory || '').toUpperCase() === 'VKS' ||
+    isVksTextMarker(zupRecord?.permit_category) ||
+    isVksTextMarker(zupRecord?.tax_status) ||
+    isVksTextMarker(zupRecord?.insured_status)
+  ) {
+    return { isVks: true, vksSource: '1C_ZUP' };
+  }
+
+  // 3. eBA Work Card Type fallback
+  if (
+    isVksTextMarker(rawEba['Çalışma Kart Türü']) ||
+    isVksTextMarker(rawEba['Çalışma İzni Türü']) ||
+    isVksTextMarker(rawEba['Belge Türü'])
+  ) {
+    return { isVks: true, vksSource: 'EBA' };
+  }
+
+  return { isVks: false, vksSource: '' };
+}
+
 const GOSUSLUGI_CITIZENSHIP_RU: Record<string, string> = {
   УЗБЕКИСТАН: 'Узбекистан',
   OZBEKISTAN: 'Узбекистан',
@@ -387,6 +529,7 @@ export async function GET(request: Request) {
     }
 
     ensureInterSiteTransfersSynced(db);
+    const vksIndex = loadVksLookupIndex(db);
 
     const allZupRows = db
       .prepare('SELECT * FROM zup_official_personnel ORDER BY row_no ASC')
@@ -797,7 +940,7 @@ export async function GET(request: Request) {
           ''
       ).trim();
       const workAddress = String(rawEba['АдресРаботы'] || rawEba['Çalışma Adresi'] || '').trim();
-      const ufmsDepartment = String(rawEba['ПодразделениеМВД'] || rawEba['MVD Birimi'] || '').trim();
+      const explicitEbaMvd = String(rawEba['ПодразделениеМВД'] || rawEba['MVD Birimi'] || '').trim();
 
       // Already Notified Detection (Pondera RPA Submissions DB + eBA Notification Columns)
       const finalSicil = cleanSicil || String(matchedEba?.sicil_no || '').trim();
@@ -830,8 +973,26 @@ export async function GET(request: Request) {
         notificationInfo = `NFS Alındı: ${excelNfsDate}`;
       }
 
-      const permitCategory =
+      const rawPermitCategory =
         zr.permit_category || mapZupTaxStatusToPermitCategory(zr.tax_status);
+      const vksCheck = detectVksWorker({
+        vksIndex,
+        sicil: finalSicil,
+        normSicil,
+        passportSeries,
+        passportNumber,
+        lastName: splitName.lastName,
+        firstName: splitName.firstName,
+        middleName: splitName.middleName,
+        dobIso: dobIso || normalizeDateValue(birthDateRu),
+        zupRecord: zr,
+        permitCategory: rawPermitCategory,
+        rawEba,
+      });
+      const permitCategory = vksCheck.isVks ? 'VKS' : rawPermitCategory;
+      // Only VKS workers default to Moscow MVD (triggers 'Изменить' in robot);
+      // all non-VKS workers keep MVD empty so Gosuslugi uses the work-address MVD without clicking 'Изменить'.
+      const ufmsDepartment = vksCheck.isVks ? (explicitEbaMvd || VKS_MOSCOW_MVD) : explicitEbaMvd;
       const exitReason = String(
         zr.dismissal_reason || matchedEba?.cikis_sebebi || rawEba['Çıkış Sebebi'] || ''
       ).trim();
@@ -887,6 +1048,8 @@ export async function GET(request: Request) {
         patentRegionFull,
         workAddress,
         ufmsDepartment,
+        isVks: vksCheck.isVks,
+        vksSource: vksCheck.vksSource || undefined,
         alreadyNotified,
         notificationInfo,
         applicationNo: dbSub?.appNo,
@@ -1008,6 +1171,7 @@ export async function POST(request: Request) {
 
     const db = getDb();
     ensureZupTableAndSeed(db);
+    const vksIndex = loadVksLookupIndex(db);
 
     const allZupRows = db
       .prepare('SELECT * FROM zup_official_personnel ORDER BY row_no ASC')
@@ -1382,7 +1546,7 @@ export async function POST(request: Request) {
           ''
       ).trim();
       const workAddress = String(rawEba['АдресРаботы'] || rawEba['Çalışma Adresi'] || '').trim();
-      const ufmsDepartment = String(rawEba['ПодразделениеМВД'] || rawEba['MVD Birimi'] || '').trim();
+      const explicitEbaMvd = String(rawEba['ПодразделениеМВД'] || rawEba['MVD Birimi'] || '').trim();
 
       const dbSub =
         (finalSicil && submissionMap.get(finalSicil)) ||
@@ -1393,9 +1557,25 @@ export async function POST(request: Request) {
         dbSub && (!dbSub.periodCode || dbSub.periodCode === targetPeriod)
       );
 
-      const permitCategory = zr
+      const rawPermitCategory = zr
         ? zr.permit_category || mapZupTaxStatusToPermitCategory(zr.tax_status)
         : undefined;
+      const vksCheck = detectVksWorker({
+        vksIndex,
+        sicil: finalSicil,
+        normSicil: finalNormSicil,
+        passportSeries,
+        passportNumber,
+        lastName: splitName.lastName,
+        firstName: splitName.firstName,
+        middleName: splitName.middleName,
+        dobIso: normalizeDateValue(zr?.birth_date || matchedEba?.dogum_tarihi || birthDateRu),
+        zupRecord: zr,
+        permitCategory: rawPermitCategory,
+        rawEba,
+      });
+      const permitCategory = vksCheck.isVks ? 'VKS' : rawPermitCategory;
+      const ufmsDepartment = vksCheck.isVks ? (explicitEbaMvd || VKS_MOSCOW_MVD) : explicitEbaMvd;
       const exitReason = String(
         zr?.dismissal_reason || matchedEba?.cikis_sebebi || rawEba['Çıkış Sebebi'] || ''
       ).trim();
@@ -1439,6 +1619,8 @@ export async function POST(request: Request) {
         patentRegionFull,
         workAddress,
         ufmsDepartment,
+        isVks: vksCheck.isVks,
+        vksSource: vksCheck.vksSource || undefined,
         alreadyNotified: subMatchesCurrentEvent,
         notificationInfo: dbSub ? `Gosuslugi № ${dbSub.appNo} (${dbSub.status})` : '',
         applicationNo: subMatchesCurrentEvent ? dbSub?.appNo : undefined,

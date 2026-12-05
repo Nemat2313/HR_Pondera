@@ -38,6 +38,7 @@ import * as XLSX from 'xlsx';
 import {
   exportGosuslugiDismissalExcel,
   GosuslugiDismissalWorkerRecord,
+  VKS_MOSCOW_MVD,
 } from '@/lib/exportGosuslugiDismissalExcel';
 import { useAuth } from '@/context/AuthContext';
 import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
@@ -376,15 +377,13 @@ export default function GosuslugiDismissalPanel({
   const { user, showPermissionDenied } = useAuth();
   const { lang } = useLanguage();
 
-  // Dismissal Default Form Configuration (Pondera 600585/1 & VKS MVD Moscow Parameters)
+  // Dismissal Default Form Configuration (Pondera 600585/1 — Auto MVD by address for non-VKS; Moscow MVD only for VKS)
   const [patentRegion, setPatentRegion] = useState('Тюменская');
   const [patentRegionFull, setPatentRegionFull] = useState('Тюменская область');
   const [workAddress, setWorkAddress] = useState(
     '626150, обл. Тюменская, г. Тобольск, тер. Восточный промышленный район, кв-л. 5-й'
   );
-  const [ufmsDept, setUfmsDept] = useState(
-    'ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ'
-  );
+  const [ufmsDept, setUfmsDept] = useState('');
   const [okvedCode, setOkvedCode] = useState('43.29');
   const [okvedText, setOkvedText] = useState('Производство прочих строительно-монтажных работ');
   const [defaultVoluntary, setDefaultVoluntary] = useState('Да');
@@ -1084,12 +1083,25 @@ export default function GosuslugiDismissalPanel({
         const idxPatentRegionFull = findCol(['РегионПатентаПолный', 'Регион патента (полное)', 'Patent Bölgesi (Tam Adı)'], 22);
         const idxWorkAddress = findCol(['АдресРаботы', 'Адрес работы', 'Çalışma Adresi', 'WORK_ADDRESS'], 23);
         const idxUfmsDept = findCol(['ПодразделениеМВД', 'Подразделение МВД', 'MVD Birimi', 'UFMS'], 24);
+        const idxPermitCat = findCol(['КатегорияРазрешения', 'Категория', 'Çalışma Kart Türü', 'Статус'], -1);
 
         const getVal = (r: any[], colIdx: number) => {
           if (colIdx < 0 || colIdx >= r.length) return '';
           const v = r[colIdx];
           return v !== undefined && v !== null ? String(v).trim() : '';
         };
+
+        // Cross-reference loaded DB pool so VKS employees in uploaded Excel files also get Moscow MVD automatically
+        const dbVksBySicil = new Map<string, 'VKS_LIST' | '1C_ZUP' | 'EBA'>();
+        for (const dbW of allDbPool) {
+          if (dbW.isVks) {
+            const sk = String(dbW.sicil || '').trim().toUpperCase();
+            const skNorm = sk.replace(/[^0-9]/g, '').replace(/^0+/, '');
+            const src = dbW.vksSource || 'VKS_LIST';
+            if (sk) dbVksBySicil.set(sk, src);
+            if (skNorm) dbVksBySicil.set(skNorm, src);
+          }
+        }
 
         const rawMapped: GosuslugiDismissalWorkerRecord[] = [];
         rows.forEach((r, idx) => {
@@ -1102,6 +1114,16 @@ export default function GosuslugiDismissalPanel({
           const sicilVal = sicilCell || String(idx + 1);
           const codeVal = getVal(r, idxCode) || sicilVal;
           const citVal = getVal(r, idxCitizenship) || 'Узбекистан';
+          const excelPermitCat = idxPermitCat >= 0 ? getVal(r, idxPermitCat) : '';
+          const skUp = sicilVal.trim().toUpperCase();
+          const skNorm = skUp.replace(/[^0-9]/g, '').replace(/^0+/, '');
+          const matchedVksSrc = dbVksBySicil.get(skUp) || (skNorm ? dbVksBySicil.get(skNorm) : undefined);
+          const excelIsVks = Boolean(
+            matchedVksSrc ||
+            /(^|[^А-ЯЁA-Z])(ВКС|VKS)([^А-ЯЁA-Z]|$)|ВЫСОКОКВАЛИФИЦИРОВАН/i.test(excelPermitCat)
+          );
+          const excelMvdRaw = getVal(r, idxUfmsDept);
+          const resolvedExcelMvd = excelMvdRaw || (excelIsVks ? VKS_MOSCOW_MVD : '');
 
           rawMapped.push({
             id: `excel-dis-${idx}`,
@@ -1132,7 +1154,10 @@ export default function GosuslugiDismissalPanel({
             patentRegion: getVal(r, idxPatentRegion),
             patentRegionFull: getVal(r, idxPatentRegionFull),
             workAddress: getVal(r, idxWorkAddress),
-            ufmsDepartment: getVal(r, idxUfmsDept),
+            ufmsDepartment: resolvedExcelMvd,
+            isVks: excelIsVks,
+            vksSource: matchedVksSrc,
+            permitCategory: excelPermitCat || (excelIsVks ? 'VKS' : undefined),
           });
         });
 
@@ -1195,7 +1220,8 @@ export default function GosuslugiDismissalPanel({
     patentRegion: patentRegion,
     patentRegionFull: patentRegionFull,
     workAddress: workAddress,
-    ufmsDepartment: ufmsDept,
+    ufmsDepartment: '',
+    isVks: false,
   });
 
   const handleLoadSample = () => {
@@ -1369,7 +1395,8 @@ export default function GosuslugiDismissalPanel({
       РегионПатента: (w.patentRegion || '').trim() || patentRegion,
       РегионПатентаПолный: (w.patentRegionFull || '').trim() || patentRegionFull,
       АдресРаботы: (w.workAddress || '').trim() || workAddress,
-      ПодразделениеМВД: (w.ufmsDepartment || '').trim() || ufmsDept,
+      ПодразделениеМВД: (w.ufmsDepartment || '').trim() || (ufmsDept || '').trim(),
+      isVks: Boolean(w.isVks),
     }));
 
   const handleStartRobot = async (limit: number = 0, singleWorker?: GosuslugiDismissalWorkerRecord) => {
@@ -2064,8 +2091,8 @@ export default function GosuslugiDismissalPanel({
             <div className="md:col-span-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] text-indigo-900 dark:text-indigo-200">
               <span>
                 {lang === 'ru'
-                  ? '💡 ОКВЭД — общий для компании. Регион патента, Адрес работы и Подразделение МВД ниже используются как значения по умолчанию, если в строке сотрудника в таблице они оставлены пустыми.'
-                  : '💡 OKVED şirket genelidir. Aşağıdaki Patent Bölgesi, Çalışma Adresi ve MVD Birimi ise alttaki tabloda ilgili çalışanın satırı boş bırakıldığında genel varsayılan olarak kullanılır.'}
+                  ? '💡 ОКВЭД — общий для компании. Подразделение МВД: для сотрудников ВКС (подтвержденных по списку ВКС / 1С ЗУП) автоматически ставится Москва («Изменить»), для остальных поле пустое — Госуслуги отправляют в МВД по адресу работы без нажатия «Изменить».'
+                  : '💡 OKVED şirket genelidir. MVD Birimi: VKS çalışanlarında (VKS listesi / 1C ZUP teyitli) otomatik Moskova MVD seçilir («Изменить»); diğer çalışanlarda boş bırakılır ve robot «Изменить» yapmadan Gosuslugi\'nin çalışma adresine göre çıkardığı MVD ile ilerler.'}
               </span>
             </div>
             <div>
@@ -2125,12 +2152,15 @@ export default function GosuslugiDismissalPanel({
             </div>
             <div>
               <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {lang === 'ru' ? 'Подразделение МВД по умолч. (UFMS)' : 'Varsayılan MVD Birimi (UFMS)'}
+                {lang === 'ru'
+                  ? 'МВД по умолч. для не-ВКС (пусто = Авто)'
+                  : 'VKS Dışı Varsayılan MVD (Boş = Oto / Изменить yok)'}
               </label>
               <input
                 type="text"
                 value={ufmsDept}
                 onChange={(e) => setUfmsDept(e.target.value)}
+                placeholder={lang === 'ru' ? 'Пусто = авто по адресу работы' : 'Boş = adrese göre otomatik (Изменить yok)'}
                 className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-medium"
               />
             </div>
@@ -2668,12 +2698,6 @@ export default function GosuslugiDismissalPanel({
                   const effPatentRegionFull = (w.patentRegionFull || '').trim() || patentRegionFull;
                   const effWorkAddress = (w.workAddress || '').trim() || workAddress;
                   const effUfmsDept = (w.ufmsDepartment || '').trim() || ufmsDept;
-                  const hasCustomMvdFields = Boolean(
-                    (w.patentRegion || '').trim() ||
-                    (w.patentRegionFull || '').trim() ||
-                    (w.workAddress || '').trim() ||
-                    (w.ufmsDepartment || '').trim()
-                  );
                   const fullNameStr = `${w.lastName} ${w.firstName}${w.middleName ? ` ${w.middleName}` : ''}`.trim();
                   const genderShort = String(w.gender || '').toLowerCase().startsWith('ж') ? 'Ж' : 'М';
                   return (
@@ -2910,20 +2934,43 @@ export default function GosuslugiDismissalPanel({
                             >
                               {effPatentRegion}
                             </span>
-                            <span
-                              className={`px-1 rounded text-[8.5px] font-bold shrink-0 ${hasCustomMvdFields
-                                ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                            {effUfmsDept ? (
+                              <span
+                                className={`px-1 rounded text-[8.5px] font-bold shrink-0 ${
+                                  w.isVks || effUfmsDept.toUpperCase().includes('МОСКВ')
+                                    ? 'bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300'
+                                    : 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
                                 }`}
-                            >
-                              {hasCustomMvdFields
-                                ? lang === 'ru' ? 'Свой' : 'Özel'
-                                : lang === 'ru' ? 'Общ.' : 'Genel'}
-                            </span>
+                                title={
+                                  w.isVks
+                                    ? `VKS (${w.vksSource === 'VKS_LIST' ? 'VKS Listesi' : w.vksSource === '1C_ZUP' ? '1C ZUP' : 'eBA'}) → Изменить: ${effUfmsDept}`
+                                    : `Изменить: ${effUfmsDept}`
+                                }
+                              >
+                                {w.isVks
+                                  ? lang === 'ru' ? 'ВКС•МСК' : 'VKS•MSK'
+                                  : lang === 'ru' ? 'МВД' : 'Özel MVD'}
+                              </span>
+                            ) : (
+                              <span
+                                className="px-1 rounded text-[8.5px] font-bold shrink-0 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300"
+                                title={
+                                  lang === 'ru'
+                                    ? 'Авто МВД Госуслуг по адресу работы (без нажатия «Изменить»)'
+                                    : 'Gosuslugi çalışma adresine göre otomatik MVD (Изменить yapılmaz)'
+                                }
+                              >
+                                {lang === 'ru' ? 'Авто МВД' : 'Oto MVD'}
+                              </span>
+                            )}
                           </div>
                           <div
                             className="text-[9.5px] text-slate-500 dark:text-slate-400 truncate"
-                            title={`${effWorkAddress}${effUfmsDept ? ` | ${effUfmsDept}` : ''}`}
+                            title={
+                              effUfmsDept
+                                ? `${effUfmsDept} | ${effWorkAddress}`
+                                : `${lang === 'ru' ? 'Авто МВД по адресу:' : 'Oto MVD (adrese göre):'} ${effWorkAddress}`
+                            }
                           >
                             {effUfmsDept || effWorkAddress}
                           </div>
@@ -3157,13 +3204,31 @@ export default function GosuslugiDismissalPanel({
                                 />
                               </div>
                               <div className="sm:col-span-2">
-                                <label className="block text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mb-0.5">
-                                  ПодразделениеМВД {lang === 'ru' ? '(пусто = общее сверху)' : '(Boş bırakılırsa üstteki genel MVD kullanılır)'}
-                                </label>
+                                <div className="flex items-center justify-between gap-1 mb-0.5">
+                                  <label className="block text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                                    ПодразделениеМВД {lang === 'ru' ? '(пусто = Авто / без Изменить)' : '(Boş = Oto / Изменить yok)'}
+                                  </label>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateWorkerField(w.id, 'ufmsDepartment', VKS_MOSCOW_MVD)}
+                                      className="px-1.5 py-0.5 rounded bg-purple-100 hover:bg-purple-200 dark:bg-purple-950 dark:text-purple-200 text-purple-800 text-[9px] font-bold cursor-pointer"
+                                    >
+                                      Moskova VKS
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateWorkerField(w.id, 'ufmsDepartment', '')}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950 dark:text-emerald-200 text-emerald-800 text-[9px] font-bold cursor-pointer"
+                                    >
+                                      {lang === 'ru' ? 'Авто' : 'Oto'}
+                                    </button>
+                                  </div>
+                                </div>
                                 <input
                                   type="text"
                                   value={w.ufmsDepartment || ''}
-                                  placeholder={ufmsDept}
+                                  placeholder={lang === 'ru' ? 'Пусто = Авто МВД по адресу работы' : 'Boş = Adrese göre otomatik MVD'}
                                   onChange={(e) => handleUpdateWorkerField(w.id, 'ufmsDepartment', e.target.value)}
                                   className="w-full px-2 py-1 rounded bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-slate-900 dark:text-white"
                                 />

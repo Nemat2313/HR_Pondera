@@ -1641,10 +1641,15 @@ class GosuslugiDismissalBot:
         except Exception:
             return False
 
-    def _is_step12_continue_ready_js(self) -> bool:
-        """Non-blocking JS check: returns True if 'Продолжить' on Step 12/14 is visible, enabled, and matches the configured MVD mode (auto or custom)."""
+    def _is_step12_continue_ready_js(self, target_dept_override: Optional[str] = None) -> bool:
+        """Non-blocking JS check: returns True if 'Продолжить' on Step 12/14 is visible, enabled, and matches the effective per-row MVD mode (auto when empty, or custom MVD when non-empty)."""
         try:
-            cfg_ufms = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip().upper()
+            eff_raw = (
+                target_dept_override
+                if target_dept_override is not None
+                else (self.cfg.get("UFMS_DEPARTMENT") or "")
+            )
+            cfg_ufms = str(eff_raw or "").strip().upper()
             is_moscow_cfg = bool(cfg_ufms and "МОСКВ" in cfg_ufms)
             return bool(
                 self.page.evaluate(
@@ -1738,22 +1743,26 @@ class GosuslugiDismissalBot:
             pass
         return False
 
-    def ensure_moscow_mvd_department(self, target_dept_override: str = "") -> bool:
+    def ensure_moscow_mvd_department(self, target_dept_override: Optional[str] = None) -> bool:
         """
         Handles Step 12 ('Подразделение МВД, куда отправится уведомление' /
         'Выберите подразделение МВД, куда отправится уведомление'):
-        - When UFMS_DEPARTMENT (and row override) is EMPTY (default auto mode):
+        - When effective target MVD is EMPTY (non-VKS default auto mode):
           Keeps whatever regional MVD Gosuslugi pre-selected based on the work address
-          (e.g., Leningradskaya oblast) WITHOUT clicking 'Изменить', and clicks 'Продолжить'.
-        - When a custom MVD department is configured in Powerise settings (non-empty):
-          If the pre-selected MVD does not match, clicks 'Изменить' and selects the configured department.
+          WITHOUT clicking 'Изменить', and clicks 'Продолжить'.
+        - When a target MVD department is specified (e.g., Moscow MVD for VKS workers):
+          If the pre-selected MVD does not match, clicks 'Изменить' and selects the target department.
         """
         if self._click_step13_confirm_js():
             return True
         if self._has_advanced_past_step12_js():
             return False
 
-        raw_target = str(target_dept_override or self.cfg.get("UFMS_DEPARTMENT") or "").strip()
+        raw_target = str(
+            target_dept_override
+            if target_dept_override is not None
+            else (self.cfg.get("UFMS_DEPARTMENT") or "")
+        ).strip()
         auto_mode = not bool(raw_target)
         is_moscow_target = (not auto_mode) and ("МОСКВ" in raw_target.upper())
         target_dept = (
@@ -2191,16 +2200,20 @@ class GosuslugiDismissalBot:
         except Exception:
             pass
 
-    def complete_mvd_and_submit_flow(self, target_dept_override: str = "") -> bool:
+    def complete_mvd_and_submit_flow(self, target_dept_override: Optional[str] = None) -> bool:
         """
         State-machine loop for Steps 12 -> 13 -> 14 -> 15:
-        Advances through 'Подразделение МВД' (auto-keeping Gosuslugi's regional MVD when UFMS_DEPARTMENT is empty,
-        or clicking 'Изменить' to select the configured custom MVD when non-empty),
+        Advances through 'Подразделение МВД' (auto-keeping Gosuslugi's regional MVD when empty,
+        or clicking 'Изменить' to select the target MVD for VKS / custom rows),
         'Подтвердить' consent modal, 'Согласие на обработку ПДн',
         and clicks 'Отправить' until 'Уведомление отправлено' / 'Заявление отправлено' is reached.
         """
-        eff_dept = str(target_dept_override or self.cfg.get("UFMS_DEPARTMENT") or "").strip()
-        dept_label = eff_dept if eff_dept else "АВТО (по адресу работы)"
+        eff_dept = str(
+            target_dept_override
+            if target_dept_override is not None
+            else (self.cfg.get("UFMS_DEPARTMENT") or "")
+        ).strip()
+        dept_label = eff_dept if eff_dept else "АВТО (по адресу работы — без Изменить)"
         logger.info(f"Steps 12-15: Advancing through MVD division ('{dept_label}'), consents, and final 'Отправить' screen...")
         for _tick in range(65):
             self.check_and_handle_error_modal()
@@ -2243,10 +2256,10 @@ class GosuslugiDismissalBot:
             if self._click_step13_confirm_js():
                 continue
 
-            if self.ensure_moscow_mvd_department(target_dept_override=target_dept_override):
+            if self.ensure_moscow_mvd_department(target_dept_override=eff_dept):
                 continue
 
-            if self._is_step12_continue_ready_js():
+            if self._is_step12_continue_ready_js(target_dept_override=eff_dept):
                 logger.info("Steps 12/14: Clicking active 'Продолжить'...")
                 self._click_step12_continue_js()
                 self.page.wait_for_timeout(1500)
@@ -3839,9 +3852,13 @@ class GosuslugiDismissalBot:
         if still_on_contract:
             raise RuntimeError("Step 11: Кнопка «Продолжить» осталась неактивной на экране «Укажите информацию о договоре»")
 
-        # Steps 12 -> 13 -> 14 -> 15: MVD Destination Division (uses row's ПодразделениеМВД if filled, else global UFMS_DEPARTMENT),
-        # Employee Consent ('Подтвердить'), and Final Submission ('Отправить')
-        row_mvd_dept = str(row.get("ПодразделениеМВД") or self.cfg.get("UFMS_DEPARTMENT") or "").strip()
+        # Steps 12 -> 13 -> 14 -> 15: MVD Destination Division:
+        # Respect explicit per-row 'ПодразделениеМВД' strictly: empty string = Auto MVD by work address (NO 'Изменить');
+        # non-empty (e.g., Moscow MVD for VKS workers) = click 'Изменить' and select that department.
+        if "ПодразделениеМВД" in row:
+            row_mvd_dept = str(row.get("ПодразделениеМВД") or "").strip()
+        else:
+            row_mvd_dept = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip()
         self.complete_mvd_and_submit_flow(target_dept_override=row_mvd_dept)
 
         # Step 14: Personal Cabinet & PDF Receipt Archiving

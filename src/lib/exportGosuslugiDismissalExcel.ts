@@ -1,5 +1,8 @@
 import * as XLSX from 'xlsx';
 
+export const VKS_MOSCOW_MVD =
+  'ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ';
+
 export interface GosuslugiDismissalWorkerRecord {
   id: string;
   selected: boolean;
@@ -32,6 +35,8 @@ export interface GosuslugiDismissalWorkerRecord {
   patentRegionFull?: string;
   workAddress?: string;
   ufmsDepartment?: string;
+  isVks?: boolean;
+  vksSource?: 'VKS_LIST' | '1C_ZUP' | 'EBA';
   alreadyNotified?: boolean;
   notificationInfo?: string;
   applicationNo?: string;
@@ -124,7 +129,7 @@ export function exportGosuslugiDismissalExcel(
     (r.patentRegion || '').trim() || defaults?.patentRegion || '',
     (r.patentRegionFull || '').trim() || defaults?.patentRegionFull || '',
     (r.workAddress || '').trim() || defaults?.workAddress || '',
-    (r.ufmsDepartment || '').trim() || defaults?.ufmsDepartment || '',
+    (r.ufmsDepartment || '').trim() || (r.isVks ? VKS_MOSCOW_MVD : '') || (defaults?.ufmsDepartment || '').trim(),
   ]);
 
   const ws = XLSX.utils.aoa_to_sheet([GOSUSLUGI_DISMISSAL_EXCEL_COLUMNS, ...rows]);
