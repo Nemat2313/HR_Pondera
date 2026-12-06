@@ -23,6 +23,7 @@ import {
   syncZohoInvitationsFromImap,
 } from '@/lib/invitationManager';
 import { checkAndRunScheduledEbaSync } from '@/lib/ebaSyncManager';
+import { checkAndRunScheduledEbaScansSync } from '@/lib/ebaScansSyncManager';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -152,10 +153,16 @@ export async function GET(request: Request) {
     // 3. Check Scheduled Corporate Email Reports (09:15 Compliance, 09:20 ZUP vs Real, 09:30 VKS, 10:00 Turnover)
     const emailScheduleResult = await runScheduledEmailReports(false);
 
-    // 3a. Check Daily Scheduled eBA Auto-Sync (e.g. 08:00 MSK)
+    // 3a. Check Daily Scheduled eBA Auto-Sync (e.g. 02:26 MSK)
     let ebaAutoSyncResult: any = { triggered: false };
     try {
       ebaAutoSyncResult = checkAndRunScheduledEbaSync();
+    } catch {}
+
+    // 3a-2. Check Daily Scheduled eBA Scanned Documents Control Auto-Sync (default 03:30 MSK, 500-sicil batches)
+    let ebaScansAutoSyncResult: any = { triggered: false };
+    try {
+      ebaScansAutoSyncResult = checkAndRunScheduledEbaScansSync();
     } catch {}
 
     // 3b. Threshold-based Low Quota & Expiring ИРС (РНП) Alerts (only sends when critical fingerprint changes)
@@ -190,6 +197,7 @@ export async function GET(request: Request) {
       complianceResult,
       emailScheduleResult,
       ebaAutoSyncResult,
+      ebaScansAutoSyncResult,
       pendingOutbox: [],
     });
   } catch (err: any) {

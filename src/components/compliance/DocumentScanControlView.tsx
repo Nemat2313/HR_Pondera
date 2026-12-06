@@ -22,6 +22,10 @@ import {
   Sparkles,
   FileSpreadsheet,
   X,
+  Clock,
+  RefreshCw,
+  Play,
+  Save,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -139,7 +143,7 @@ export default function DocumentScanControlView({
   onNavigateToPersonnel,
   onLoadedMeta,
 }: DocumentScanControlViewProps) {
-  const { user, showPermissionDenied } = useAuth();
+  const { user, getAuthHeaders, showPermissionDenied } = useAuth();
   const { lang } = useLanguage();
 
   const [loading, setLoading] = useState(true);
@@ -178,6 +182,143 @@ export default function DocumentScanControlView({
   const [uploading, setUploading] = useState(false);
   const [uploadBanner, setUploadBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // eBA Automated 500-Batch Scanned Documents Sync state
+  const [isAutoSyncOpen, setIsAutoSyncOpen] = useState(false);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
+  const [autoSyncTimeMsk, setAutoSyncTimeMsk] = useState('03:30');
+  const [autoSyncHasCreds, setAutoSyncHasCreds] = useState(false);
+  const [autoSyncBusy, setAutoSyncBusy] = useState(false);
+  const [scanSyncStatus, setScanSyncStatus] = useState<{
+    isRunning: boolean;
+    percent: number;
+    stageMessage: string;
+    currentBatch: number;
+    totalBatches: number;
+    processedSicils: number;
+    totalSicils: number;
+    lastSyncAt: string;
+    lastSyncStatus: string;
+    lastSyncMessage: string;
+  } | null>(null);
+  const wasScanSyncRunningRef = useRef(false);
+
+  const loadScanAutoSyncState = async (silent = false) => {
+    try {
+      const res = await fetch('/api/compliance/scans/sync', { headers: { ...getAuthHeaders() } });
+      const data = await res.json();
+      if (data?.success) {
+        if (!silent && data.config) {
+          setAutoSyncEnabled(Boolean(data.config.autoSyncEnabled));
+          setAutoSyncTimeMsk(String(data.config.autoSyncTimeMsk || '03:30'));
+          setAutoSyncHasCreds(Boolean(data.config.hasEbaCredentials));
+        }
+        if (data.status) {
+          const prevRunning = wasScanSyncRunningRef.current;
+          wasScanSyncRunningRef.current = Boolean(data.status.isRunning);
+          setScanSyncStatus(data.status);
+          if (prevRunning && !data.status.isRunning) {
+            if (data.status.lastSyncStatus === 'SUCCESS') {
+              setUploadBanner({
+                ok: true,
+                text: data.status.lastSyncMessage || 'eBA Evrak Skan otomatik çekimi tamamlandı.',
+              });
+              fetchScans();
+            } else if (data.status.lastSyncStatus === 'ERROR') {
+              setUploadBanner({
+                ok: false,
+                text: data.status.lastSyncMessage || 'eBA Evrak Skan otomatik çekimi başarısız oldu.',
+              });
+            }
+          }
+        }
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadScanAutoSyncState(false);
+  }, []);
+
+  useEffect(() => {
+    if (!scanSyncStatus?.isRunning) return;
+    const t = setInterval(() => {
+      loadScanAutoSyncState(true);
+    }, 4000);
+    return () => clearInterval(t);
+  }, [scanSyncStatus?.isRunning]);
+
+  const handleSaveScanAutoSyncConfig = async () => {
+    if (user?.role === 'viewer') {
+      showPermissionDenied({
+        actionLabelTr: 'eBA Skan Zamanlama Ayarları',
+        actionLabelRu: 'Настройки автозагрузки сканов eBA',
+      });
+      return;
+    }
+    setAutoSyncBusy(true);
+    try {
+      const res = await fetch('/api/compliance/scans/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          action: 'save_config',
+          config: {
+            autoSyncEnabled,
+            autoSyncTimeMsk,
+            batchSize: 500,
+          },
+        }),
+      });
+      const data = await res.json();
+      setUploadBanner({
+        ok: Boolean(data?.success),
+        text: data?.message || (data?.success ? 'Zamanlama kaydedildi.' : 'Kaydedilemedi.'),
+      });
+    } catch {
+      setUploadBanner({ ok: false, text: 'Sunucu bağlantı hatası.' });
+    } finally {
+      setAutoSyncBusy(false);
+    }
+  };
+
+  const handleRunScanAutoSync = async () => {
+    if (user?.role === 'viewer') {
+      showPermissionDenied({
+        actionLabelTr: 'eBA Skan Raporu Otomatik Çekme',
+        actionLabelRu: 'Автовыгрузка сканов eBA',
+      });
+      return;
+    }
+    setAutoSyncBusy(true);
+    try {
+      const res = await fetch('/api/compliance/scans/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          action: 'run_sync',
+          config: {
+            autoSyncEnabled,
+            autoSyncTimeMsk,
+            batchSize: 500,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        wasScanSyncRunningRef.current = true;
+        if (data.status) setScanSyncStatus(data.status);
+        setIsAutoSyncOpen(true);
+        setUploadBanner({ ok: true, text: data.message });
+      } else {
+        setUploadBanner({ ok: false, text: data?.message || 'Otomatik çekim başlatılamadı.' });
+      }
+    } catch {
+      setUploadBanner({ ok: false, text: 'Sunucu bağlantı hatası.' });
+    } finally {
+      setAutoSyncBusy(false);
+    }
+  };
 
   // Controlled chart entry animation trigger (animates smoothly on mount & scope switch without hover flicker)
   const [animWave, setAnimWave] = useState(0);
@@ -930,6 +1071,16 @@ export default function DocumentScanControlView({
                 <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40 text-[11px] font-bold">
                   35 Evrak Sütunu
                 </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/40 text-[11px] font-bold">
+                  <Clock className="w-3 h-3" />
+                  {autoSyncEnabled
+                    ? lang === 'ru'
+                      ? `Авто eBA ${autoSyncTimeMsk} МСК`
+                      : `Oto eBA ${autoSyncTimeMsk} MSK`
+                    : lang === 'ru'
+                    ? 'Авто eBA Выкл.'
+                    : 'Oto eBA Kapalı'}
+                </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 max-w-3xl">
                 {lang === 'ru'
@@ -940,6 +1091,38 @@ export default function DocumentScanControlView({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                if (user?.role === 'viewer') {
+                  showPermissionDenied({
+                    actionLabelTr: 'eBA Skan Otomatik Çekim Ayarları',
+                    actionLabelRu: 'Автозагрузка сканов eBA',
+                  });
+                  return;
+                }
+                setIsAutoSyncOpen((v) => !v);
+              }}
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all shadow-2xs cursor-pointer ${
+                scanSyncStatus?.isRunning
+                  ? 'border-cyan-400 bg-cyan-100 dark:bg-cyan-500/30 text-cyan-950 dark:text-cyan-100'
+                  : 'border-cyan-300 dark:border-cyan-500/40 bg-cyan-50/90 hover:bg-cyan-100 dark:bg-cyan-500/20 dark:hover:bg-cyan-500/30 text-cyan-950 dark:text-cyan-100'
+              }`}
+            >
+              <RefreshCw
+                className={`w-4 h-4 text-cyan-700 dark:text-cyan-300 ${
+                  scanSyncStatus?.isRunning ? 'animate-spin' : ''
+                }`}
+              />
+              <span>
+                {scanSyncStatus?.isRunning
+                  ? `${scanSyncStatus.percent || 0}% (${scanSyncStatus.currentBatch || 0}/${scanSyncStatus.totalBatches || '?'})`
+                  : lang === 'ru'
+                  ? 'Авто-выгрузка eBA'
+                  : "eBA'dan Otomatik Çek"}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -977,6 +1160,131 @@ export default function DocumentScanControlView({
             </button>
           </div>
         </div>
+
+        {/* AUTOMATED 500-BATCH eBA SCANNED DOCUMENTS SYNC PANEL */}
+        {(isAutoSyncOpen || scanSyncStatus?.isRunning) && (
+          <div className="mt-4 pt-4 border-t border-slate-200/80 dark:border-slate-700/80 relative z-10">
+            <div className="p-4 rounded-2xl bg-cyan-50/70 dark:bg-slate-900/85 border border-cyan-200/90 dark:border-cyan-500/30 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <RefreshCw
+                      className={`w-4 h-4 text-cyan-600 dark:text-cyan-400 ${
+                        scanSyncStatus?.isRunning ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">
+                      {lang === 'ru'
+                        ? 'Автоматическая выгрузка сканов eBA (FrmDocumentControl • пакеты по 500 табельных)'
+                        : "eBA Evrak Skan Otomatik Çekim Robotu (FrmDocumentControl • 500'er Sicil Paketleri)"}
+                    </span>
+                    {scanSyncStatus?.lastSyncAt && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                        {lang === 'ru' ? 'Последний запуск:' : 'Son Otomatik Çekim:'} {scanSyncStatus.lastSyncAt}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {lang === 'ru'
+                      ? 'Система использует сохранённые учётные данные eBA, автоматически выгружает всех активных сотрудников пакетами по 500 и обновляет архив.'
+                      : "Kayıtlı eBA oturumuyla tüm mevcut + bekleyen personelleri 500'er sicillik paketler halinde Scanned Documents Control ekranından indirip otomatik birleştirir."}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoSyncEnabled}
+                      onChange={(e) => setAutoSyncEnabled(e.target.checked)}
+                      className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                    />
+                    <span>{lang === 'ru' ? 'Авто каждый день' : 'Her Gece Otomatik'}</span>
+                  </label>
+
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    <Clock className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                    <input
+                      type="time"
+                      value={autoSyncTimeMsk}
+                      onChange={(e) => setAutoSyncTimeMsk(e.target.value)}
+                      className="bg-transparent text-xs font-bold outline-none w-16"
+                    />
+                    <span className="text-[10px] text-slate-400">MSK</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={autoSyncBusy}
+                    onClick={handleSaveScanAutoSyncConfig}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{lang === 'ru' ? 'Сохранить' : 'Kaydet'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={autoSyncBusy || Boolean(scanSyncStatus?.isRunning) || !autoSyncHasCreds}
+                    onClick={handleRunScanAutoSync}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>
+                      {scanSyncStatus?.isRunning
+                        ? lang === 'ru'
+                          ? 'Выполняется...'
+                          : 'Çekiliyor...'
+                        : lang === 'ru'
+                        ? 'Запустить сейчас'
+                        : 'Şimdi Çek'}
+                    </span>
+                  </button>
+
+                  {!scanSyncStatus?.isRunning && (
+                    <button
+                      type="button"
+                      onClick={() => setIsAutoSyncOpen(false)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {scanSyncStatus?.isRunning && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-cyan-900 dark:text-cyan-200">
+                    <span>{scanSyncStatus.stageMessage || 'eBA Evrak Skan indiriliyor...'}</span>
+                    <span>
+                      {scanSyncStatus.percent}% • {scanSyncStatus.processedSicils.toLocaleString('tr-TR')}/
+                      {scanSyncStatus.totalSicils.toLocaleString('tr-TR')} sicil
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-cyan-200/70 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 transition-all duration-500"
+                      style={{ width: `${Math.max(4, scanSyncStatus.percent || 0)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!scanSyncStatus?.isRunning && scanSyncStatus?.lastSyncMessage && (
+                <div
+                  className={`text-[11px] px-3 py-2 rounded-xl border ${
+                    scanSyncStatus.lastSyncStatus === 'ERROR'
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                      : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  }`}
+                >
+                  {scanSyncStatus.lastSyncMessage}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* INLINE MULTI-FILE UPLOAD DRAWER (500-Row eBA Batch Friendly!) */}
         {isUploadOpen && (
