@@ -66,7 +66,7 @@ const DEFAULT_STATUS: EbaScansSyncStatus = {
 };
 
 const PROGRESS_FILE = path.join(process.cwd(), 'uploads', 'eba_scans_sync_progress.json');
-const STALE_TIMEOUT_MS = 45 * 60 * 1000; // 45 minutes for 12-15 batches of 500
+const STALE_TIMEOUT_MS = 90 * 60 * 1000; // 90 minutes for 12-16 batches of 500
 
 function getSysVal(key: string): string | null {
   try {
@@ -201,10 +201,10 @@ function collectTargetSicils(includePending: boolean, maxSicils?: number): strin
 
   const rows = db
     .prepare(
-      `SELECT DISTINCT TRIM(sicil_no) AS sicil_no
+      `SELECT TRIM(sicil_no) AS sicil_no
        FROM personnel
        ${whereClause}
-       ORDER BY id ASC`
+       ORDER BY CASE WHEN LOWER(COALESCE(genel_durum, '')) LIKE '%mevcut%' THEN 0 ELSE 1 END, id ASC`
     )
     .all() as Array<{ sicil_no?: string }>;
 

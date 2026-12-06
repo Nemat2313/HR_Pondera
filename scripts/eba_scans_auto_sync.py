@@ -746,9 +746,9 @@ def main():
                             raise RuntimeError(f"'Add Personnels' butonu bulunamadı. Diag={dump_frame_diag(mdl)}")
                         add_p_btn.click(force=True)
 
-                        # Wait for Personnel Count > 0 (up to 60 seconds)
+                        # Wait for Personnel Count > 0 (up to 150 seconds for 500-sicil batches)
                         loaded_cnt = 0
-                        for _ in range(120):
+                        for _ in range(300):
                             page.wait_for_timeout(500)
                             c = get_personnel_count(mdl)
                             if c > 0:
@@ -756,7 +756,11 @@ def main():
                                 break
 
                         if loaded_cnt <= 0:
-                            # If batch had 0 matches in eBA, close modal and skip cleanly without failing whole sync
+                            # Large batches should not silently skip on attempt 1 (eBA postback may still be processing)
+                            if len(batch) >= 20 and attempt == 1:
+                                raise RuntimeError(
+                                    f"Paket {b_idx} için 'Add Personnels' 150 sn içinde sonuç dönmedi (Personnel Count=0); tekrar deneniyor."
+                                )
                             click_ok_to_close_modal(mdl, page)
                             processed_sicils += len(batch)
                             batch_ok = True
