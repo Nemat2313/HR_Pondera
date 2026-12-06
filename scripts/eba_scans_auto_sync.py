@@ -443,55 +443,128 @@ def fill_enter_values(mdl, page, sicil_str: str) -> bool:
     return False
 
 
-def click_ok_to_close_modal(mdl, page) -> bool:
-    """Click the purple checkmark OK button on MdlPersonnelPicker (inside modal or parent frame)."""
-    # Try inside modal frame first, then parent page & all frames
-    scopes = [mdl, page] + [fr for fr in page.frames if fr != mdl]
-    for sc in scopes:
+def is_modal_open(page) -> bool:
+    for fr in page.frames:
         try:
-            # Look for toolbar button with exact text OK (usually near Cancel)
-            clicked = sc.evaluate(
-                """() => {
-                    const candidates = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"], td, div, span, li'));
-                    for (const el of candidates) {
-                        if (!(el.offsetWidth || el.offsetHeight)) continue;
-                        const txt = (el.value || el.innerText || el.textContent || '').trim();
-                        if (txt === 'OK' || txt === 'Tamam') {
-                            // Prefer clickable button or element inside modal toolbar (height < 90px)
-                            const rect = el.getBoundingClientRect();
-                            if (rect.width < 140 && rect.height < 100 && rect.width > 10) {
-                                el.click();
-                                return true;
-                            }
-                        }
-                    }
-                    return false;
-                }"""
-            )
-            if clicked:
-                page.wait_for_timeout(2000)
-                # Confirm modal closed
-                still_open = find_frame_with_text(
-                    page,
-                    ["Add Personnels", "Clear Personnels"],
-                    prefer_url_substrings=["WorkflowModalForm", "MdlPersonnelPicker"],
-                )
-                if not still_open:
+            u = (fr.url or "").lower()
+            if "workflowmodalform" in u or "mdlpersonnelpicker" in u:
+                # Also verify frame's iframe element is visible in parent
+                el = fr.frame_element()
+                if el and el.is_visible():
                     return True
         except Exception:
             continue
-
-    # Fallback: Playwright text locator in parent page near MdlPersonnelPicker
-    try:
-        ok_loc = page.locator("text=OK").first
-        if ok_loc.count() > 0 and ok_loc.is_visible():
-            ok_loc.click(force=True)
-            page.wait_for_timeout(2000)
+    mdl = find_frame_with_text(
+        page,
+        ["Add Personnels", "Clear Personnels"],
+        prefer_url_substrings=["WorkflowModalForm", "MdlPersonnelPicker"],
+    )
+    if mdl:
+        try:
+            el = mdl.frame_element()
+            if el and el.is_visible():
+                return True
+        except Exception:
             return True
-    except Exception:
-        pass
-
     return False
+
+
+def click_ok_to_close_modal(mdl, page) -> tuple[bool, str]:
+    """Click the purple checkmark OK button on MdlPersonnelPicker and VERIFY modal closes."""
+    diag_notes = []
+    # Build ordered list of scopes: parent frames first (eBA toolbar is usually on the modal container or inside mdl)
+    scopes = [page] + [fr for fr in page.frames if fr != page.main_frame]
+
+    # 1. Try Playwright real clicks on visible OK buttons near MdlPersonnelPicker / Cancel
+    selectors = [
+        "[title='OK']",
+        "[alt='OK']",
+        "button:has-text('OK')",
+        "a:has-text('OK')",
+        "input[value='OK']",
+        "td:text-is('OK')",
+        "span:text-is('OK')",
+        "div:text-is('OK')",
+    ]
+
+    for sc in scopes:
+        for sel in selectors:
+            try:
+                loc = sc.locator(sel)
+                cnt = loc.count()
+                for i in range(min(cnt, 6)):
+                    item = loc.nth(i)
+                    if not item.is_visible():
+                        continue
+                    box = item.bounding_box()
+                    if not box or box["width"] > 180 or box["height"] > 120 or box["width"] < 6:
+                        continue
+                    # In Screenshot 3/5, OK is in the right half modal panel (x > 400) or inside the modal iframe (x < 300 inside iframe)
+                    diag_notes.append(f"try({sel}@{round(box['x'])},{round(box['y'])})")
+                    try:
+                        item.click(timeout=5000)
+                    except Exception:
+                        item.click(force=True, timeout=5000)
+                    for _ in range(10):
+                        page.wait_for_timeout(400)
+                        if not is_modal_open(page):
+                            return True, "ok_closed:" + sel
+            except Exception:
+                continue
+
+    # 2. Fallback: find DOM element containing text 'OK' whose sibling/parent contains 'Cancel', and click its bounding box center via real mouse!
+    for sc in scopes:
+        try:
+            box_info = sc.evaluate(
+                """() => {
+                    const all = Array.from(document.querySelectorAll('*'));
+                    for (const el of all) {
+                        if (!(el.offsetWidth || el.offsetHeight)) continue;
+                        const txt = (el.innerText || el.textContent || '').trim();
+                        if (txt !== 'OK') continue;
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 0 || r.width > 160 || r.height > 120) continue;
+                        // Walk up 3 levels to check if Cancel is nearby
+                        let p = el.parentElement;
+                        let nearCancel = false;
+                        for (let k = 0; k < 4 && p; k++) {
+                            if ((p.innerText || '').includes('Cancel')) { nearCancel = true; break; }
+                            p = p.parentElement;
+                        }
+                        if (nearCancel) {
+                            const target = el.closest('a,button,td,li,[onclick],.dx-button,[class*="btn"],[class*="Btn"],[class*="Button"],[class*="Ribbon"]') || el.parentElement || el;
+                            target.click();
+                            const tr = target.getBoundingClientRect();
+                            return { clicked: true, html: target.outerHTML.slice(0, 220), x: tr.x + tr.width/2, y: tr.y + tr.height/2 };
+                        }
+                    }
+                    return null;
+                }"""
+            )
+            if box_info:
+                diag_notes.append(f"nearCancel:{box_info.get('html','')[:120]}")
+                for _ in range(10):
+                    page.wait_for_timeout(400)
+                    if not is_modal_open(page):
+                        return True, "ok_closed:nearCancel"
+        except Exception:
+            continue
+
+    # Dump elements containing OK/Cancel across scopes for exact debugging
+    dump = []
+    for sc in scopes:
+        try:
+            d = sc.evaluate(
+                """() => Array.from(document.querySelectorAll('*'))
+                    .filter(el => (el.offsetWidth||el.offsetHeight) && ((el.innerText||'').trim()==='OK' || (el.title||'')==='OK'))
+                    .slice(0,5)
+                    .map(el => (el.parentElement ? el.parentElement.outerHTML : el.outerHTML).slice(0, 180))"""
+            )
+            if d:
+                dump.extend(d)
+        except Exception:
+            continue
+    return False, f"modal_still_open; notes={diag_notes[:6]}; dump={dump[:3]}"
 
 
 def main():
@@ -557,6 +630,8 @@ def main():
             browser = launch_browser(p)
             ctx = browser.new_context(viewport={"width": 1600, "height": 960}, accept_downloads=True)
             page = ctx.new_page()
+            dialogs_seen = []
+            page.on("dialog", lambda d: (dialogs_seen.append(d.message), d.accept()))
 
             page.goto(login_url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(1200)
@@ -688,8 +763,11 @@ def main():
                             break
 
                         # Click OK to confirm selection & close modal
-                        if not click_ok_to_close_modal(mdl, page):
-                            raise RuntimeError("MdlPersonnelPicker 'OK' butonu tıklanamadı veya pencere kapanmadı.")
+                        ok_closed, ok_diag = click_ok_to_close_modal(mdl, page)
+                        if not ok_closed:
+                            raise RuntimeError(f"MdlPersonnelPicker 'OK' pencereyi kapatamadı ({ok_diag[:260]}).")
+
+                        page.wait_for_timeout(1500)
 
                         write_progress(
                             progress_file,
@@ -710,10 +788,36 @@ def main():
                         if not dl_btn:
                             raise RuntimeError("FrmDocumentControl 'Download Excel' butonu bulunamadı.")
 
-                        with page.expect_download(timeout=240000) as dl_info:
-                            dl_btn.click(timeout=30000)
+                        dl_timeout_ms = max(90000, min(300000, 75000 + len(batch) * 450))
+                        dl = None
+                        popup_downloads = []
 
-                        dl = dl_info.value
+                        def _on_popup(pop):
+                            pop.on("download", lambda d: popup_downloads.append(d))
+
+                        ctx.on("page", _on_popup)
+                        try:
+                            with page.expect_download(timeout=dl_timeout_ms) as dl_info:
+                                dl_btn.click(timeout=20000)
+                            dl = dl_info.value
+                        except Exception as dl_err:
+                            if popup_downloads:
+                                dl = popup_downloads[0]
+                            else:
+                                dl_html = ""
+                                try:
+                                    dl_html = dl_btn.evaluate("el => el.outerHTML").strip()[:180]
+                                except Exception:
+                                    pass
+                                raise RuntimeError(
+                                    f"Download Excel indirilemedi ({dl_err}); btn={dl_html}; dialogs={dialogs_seen[-3:]}; modalOpen={is_modal_open(page)}"
+                                )
+                        finally:
+                            try:
+                                ctx.remove_listener("page", _on_popup)
+                            except Exception:
+                                pass
+
                         out_path = os.path.join(output_dir, f"Document_Control_batch_{b_idx:03d}.xlsx")
                         dl.save_as(out_path)
 

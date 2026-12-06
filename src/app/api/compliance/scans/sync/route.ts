@@ -4,6 +4,7 @@ import { getEbaSyncConfig } from '@/lib/ebaSyncManager';
 import {
   getEbaScansSyncConfig,
   getEbaScansSyncStatus,
+  resetEbaScansSyncLock,
   saveEbaScansSyncConfig,
   startEbaScansAutoSyncBackground,
 } from '@/lib/ebaScansSyncManager';
@@ -60,6 +61,15 @@ export async function POST(request: Request) {
       });
     }
 
+    if (action === 'reset_lock') {
+      const status = resetEbaScansSyncLock();
+      return NextResponse.json({
+        success: true,
+        message: 'eBA Evrak Skan kilit durumu sıfırlandı.',
+        status,
+      });
+    }
+
     if (action === 'run_sync') {
       if (body?.config) {
         saveEbaScansSyncConfig(body.config);
@@ -72,8 +82,9 @@ export async function POST(request: Request) {
         typeof body?.batchSize === 'number' && body.batchSize > 0
           ? Math.min(500, Math.floor(body.batchSize))
           : undefined;
+      const force = Boolean(body?.force);
       const triggeredBy = sessionUser?.name || sessionUser?.email || 'Manuel';
-      const res = startEbaScansAutoSyncBackground(triggeredBy, { maxSicils, batchSize });
+      const res = startEbaScansAutoSyncBackground(triggeredBy, { maxSicils, batchSize, force });
       return NextResponse.json({
         success: res.started,
         started: res.started,

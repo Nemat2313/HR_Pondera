@@ -220,9 +220,18 @@ function collectTargetSicils(includePending: boolean, maxSicils?: number): strin
   return out;
 }
 
+export function resetEbaScansSyncLock(): EbaScansSyncStatus {
+  return saveEbaScansSyncStatus({
+    isRunning: false,
+    percent: 0,
+    stageMessage: 'Durduruldu / Sıfırlandı.',
+    lastSyncStatus: 'IDLE',
+  });
+}
+
 export function startEbaScansAutoSyncBackground(
   triggeredBy = 'Manuel',
-  opts?: { maxSicils?: number; batchSize?: number }
+  opts?: { maxSicils?: number; batchSize?: number; force?: boolean }
 ): { started: boolean; message: string } {
   const ebaCfg = getEbaSyncConfig();
   if (!ebaCfg.username || !ebaCfg.password) {
@@ -234,7 +243,7 @@ export function startEbaScansAutoSyncBackground(
   }
 
   const st = getEbaScansSyncStatus();
-  if (st.isRunning) {
+  if (st.isRunning && !opts?.force) {
     return {
       started: false,
       message: 'eBA Evrak Skan senkronizasyonu zaten çalışıyor. Lütfen tamamlanmasını bekleyin.',
