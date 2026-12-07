@@ -1272,6 +1272,7 @@ export function computeZupVsRealReconciliation(db: any) {
       proje_adi: matchedEba.proje_adi || 'Belirtilmemiş',
       firma: matchedEba.firma || 'PONDERA',
       gorev: matchedEba.gorevi || zr.position_ru,
+      eba_official_role: String(rawJson['Resmi Görevi'] || rawJson['Çalışma Kart Görevi'] || '').trim(),
       zup_position: zr.position_ru,
       zup_department: zr.zup_department || '',
       zup_department_tr: zupDeptTr,

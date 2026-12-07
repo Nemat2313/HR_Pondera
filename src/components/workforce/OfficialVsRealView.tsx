@@ -49,6 +49,7 @@ import * as XLSX from 'xlsx';
 import { useLanguage } from '@/context/LanguageContext';
 import { useAuth } from '@/context/AuthContext';
 import SicilPasteButton, { buildSicilLookupSet, matchesSicilLookup } from '@/components/common/SicilPasteButton';
+import { compareRealAndOfficialRoles, type RoleMatchStatus } from '@/lib/roleMatcher';
 
 interface ZupMetadata {
   ebaDate: string;
@@ -165,6 +166,7 @@ interface AuditRecord {
   proje_adi: string;
   firma: string;
   gorev: string;
+  eba_official_role?: string;
   zup_position?: string;
   zup_department?: string;
   zup_department_tr?: string;
@@ -257,7 +259,7 @@ export default function OfficialVsRealView() {
   const [showExportMenu, setShowExportMenu] = useState<boolean>(false);
   const [roleViewMode, setRoleViewMode] = useState<'summary' | 'people'>('summary');
   const [roleSearch, setRoleSearch] = useState<string>('');
-  const [roleOnlyDiff, setRoleOnlyDiff] = useState<boolean>(false);
+  const [roleStatusFilter, setRoleStatusFilter] = useState<'ALL' | 'MISMATCH' | 'RELATED' | 'MATCH'>('ALL');
   const [rolePage, setRolePage] = useState<number>(1);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const pageSize = 25;
@@ -543,15 +545,16 @@ export default function OfficialVsRealView() {
     };
   }, [data?.records]);
 
-  // Powerise-style Resmi (1C ZUP) vs Real (eBA) Role / Position Comparison
+  // Powerise-style Semantic Resmi (1C ZUP) vs Real (eBA) Role / Position Comparison
   const roleComparison = useMemo(() => {
     const recs = (data?.records || []).filter((r) => isRecordRealActive(r) && isRecordZupActive(r));
     const q = roleSearch.trim().toLowerCase();
 
     const uniqueRealRoles = new Set<string>();
     const uniqueOfficialRoles = new Set<string>();
-    let sameCount = 0;
-    let diffCount = 0;
+    let matchCount = 0;
+    let relatedCount = 0;
+    let mismatchCount = 0;
     let missingOfficialCount = 0;
 
     const pairMap = new Map<
@@ -561,8 +564,9 @@ export default function OfficialVsRealView() {
         realRole: string;
         officialRole: string;
         count: number;
-        isSame: boolean;
-        isMissingOfficial: boolean;
+        status: RoleMatchStatus;
+        reasonTr: string;
+        reasonRu: string;
         regions: Set<string>;
       }
     >();
@@ -571,8 +575,10 @@ export default function OfficialVsRealView() {
       record: AuditRecord;
       realRole: string;
       officialRole: string;
-      isSame: boolean;
-      isMissingOfficial: boolean;
+      ebaOfficialRole: string;
+      status: RoleMatchStatus;
+      reasonTr: string;
+      reasonRu: string;
     }> = [];
 
     for (const r of recs) {
@@ -581,22 +587,26 @@ export default function OfficialVsRealView() {
 
       const realRole = String(r.gorev || '—').trim() || '—';
       const officialRole = String(r.zup_position || '—').trim() || '—';
+      const ebaOfficialRole = String(r.eba_official_role || '').trim();
       const normReal = normalizeRoleText(realRole);
       const normOff = normalizeRoleText(officialRole);
-      const isMissingOfficial = !normOff || normOff === '—' || normOff === '-';
-      const isSame = !isMissingOfficial && normReal === normOff;
 
       if (normReal && normReal !== '—') uniqueRealRoles.add(normReal);
-      if (!isMissingOfficial) uniqueOfficialRoles.add(normOff);
+      if (normOff && normOff !== '—') uniqueOfficialRoles.add(normOff);
 
-      if (isMissingOfficial) missingOfficialCount++;
-      else if (isSame) sameCount++;
-      else diffCount++;
+      const cmp = compareRealAndOfficialRoles(realRole, officialRole);
 
-      if (roleOnlyDiff && isSame) continue;
+      if (cmp.status === 'MATCH') matchCount++;
+      else if (cmp.status === 'RELATED') relatedCount++;
+      else if (cmp.status === 'MISSING') missingOfficialCount++;
+      else mismatchCount++;
+
+      if (roleStatusFilter === 'MISMATCH' && cmp.status !== 'MISMATCH' && cmp.status !== 'MISSING') continue;
+      if (roleStatusFilter === 'RELATED' && cmp.status !== 'RELATED') continue;
+      if (roleStatusFilter === 'MATCH' && cmp.status !== 'MATCH') continue;
 
       if (q) {
-        const hay = `${realRole} ${officialRole} ${r.name} ${r.kiril_name} ${r.sicil_no} ${r.zup_tabel_no} ${r.region} ${r.proje_adi}`.toLowerCase();
+        const hay = `${realRole} ${officialRole} ${ebaOfficialRole} ${cmp.reasonTr} ${cmp.reasonRu} ${r.name} ${r.kiril_name} ${r.sicil_no} ${r.zup_tabel_no} ${r.region} ${r.proje_adi}`.toLowerCase();
         if (!hay.includes(q)) continue;
       }
 
@@ -604,8 +614,10 @@ export default function OfficialVsRealView() {
         record: r,
         realRole,
         officialRole,
-        isSame,
-        isMissingOfficial,
+        ebaOfficialRole,
+        status: cmp.status,
+        reasonTr: cmp.reasonTr,
+        reasonRu: cmp.reasonRu,
       });
 
       const pKey = `${normReal}|||${normOff}`;
@@ -619,8 +631,9 @@ export default function OfficialVsRealView() {
           realRole,
           officialRole,
           count: 1,
-          isSame,
-          isMissingOfficial,
+          status: cmp.status,
+          reasonTr: cmp.reasonTr,
+          reasonRu: cmp.reasonRu,
           regions: new Set(r.region ? [r.region] : []),
         });
       }
@@ -634,20 +647,21 @@ export default function OfficialVsRealView() {
       .sort((a, b) => b.count - a.count);
 
     return {
-      totalBoth: sameCount + diffCount + missingOfficialCount,
-      sameCount,
-      diffCount,
+      totalBoth: matchCount + relatedCount + mismatchCount + missingOfficialCount,
+      matchCount,
+      relatedCount,
+      mismatchCount,
       missingOfficialCount,
       uniqueRealRoleCount: uniqueRealRoles.size,
       uniqueOfficialRoleCount: uniqueOfficialRoles.size,
       pairs,
       personRows,
     };
-  }, [data?.records, selectedRegion, selectedProject, roleSearch, roleOnlyDiff]);
+  }, [data?.records, selectedRegion, selectedProject, roleSearch, roleStatusFilter]);
 
   useEffect(() => {
     setRolePage(1);
-  }, [roleSearch, roleOnlyDiff, roleViewMode, selectedRegion, selectedProject]);
+  }, [roleSearch, roleStatusFilter, roleViewMode, selectedRegion, selectedProject]);
 
   const rolePageSize = 15;
   const roleTotalPages = Math.max(
@@ -758,14 +772,24 @@ export default function OfficialVsRealView() {
   const handleExportRoleComparisonExcel = () => {
     if (!data) return;
     const wb = XLSX.utils.book_new();
+    const statusLabel = (st: RoleMatchStatus) =>
+      st === 'MATCH'
+        ? 'Uyumlu (Doğru)'
+        : st === 'RELATED'
+          ? 'Yakın Meslek'
+          : st === 'MISSING'
+            ? '1C ZUP Görev Boş'
+            : 'Uyumsuz / Ceza Riski';
+
     const summarySheet = roleComparison.pairs.map((p) => ({
       'Real Görev (eBA)': p.realRole,
       'Resmi Görev (1C ZUP Должность)': p.officialRole,
       'Personel Sayısı': p.count,
-      Durum: p.isMissingOfficial ? '1C ZUP Görev Boş' : p.isSame ? 'Birebir Aynı' : 'Farklı Ünvan',
+      'Eşleşme Durumu': statusLabel(p.status),
+      'Mantıksal Analiz': p.reasonTr,
       Bölgeler: p.regionList || '—',
     }));
-    const peopleSheet = roleComparison.personRows.map(({ record: r, realRole, officialRole, isSame, isMissingOfficial }) => ({
+    const peopleSheet = roleComparison.personRows.map(({ record: r, realRole, officialRole, ebaOfficialRole, status, reasonTr }) => ({
       'eBA Sicil No': r.sicil_no,
       '1C ZUP Tabel No': r.zup_tabel_no,
       'Ad Soyad': r.name,
@@ -774,7 +798,9 @@ export default function OfficialVsRealView() {
       Proje: r.proje_adi,
       'Real Görev (eBA)': realRole,
       'Resmi Görev (1C ZUP Должность)': officialRole,
-      Durum: isMissingOfficial ? '1C ZUP Görev Boş' : isSame ? 'Birebir Aynı' : 'Farklı Ünvan',
+      'eBA Resmi / Kart Görevi': ebaOfficialRole || '—',
+      'Eşleşme Durumu': statusLabel(status),
+      'Mantıksal Analiz': reasonTr,
     }));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheet), 'Gorev_Ozet_Karsilastirma');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(peopleSheet), 'Kisi_Bazli_Gorev_Listesi');
@@ -2505,49 +2531,90 @@ export default function OfficialVsRealView() {
           </div>
         </div>
 
-        {/* Role Comparison Mini KPIs + Filter Bar */}
+        {/* Role Comparison Mini KPIs (Clickable Filters) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800">
-            <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+          <button
+            type="button"
+            onClick={() => setRoleStatusFilter('ALL')}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+              roleStatusFilter === 'ALL'
+                ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-700 dark:border-slate-600'
+                : 'bg-slate-50/80 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-800 hover:border-slate-400'
+            }`}
+          >
+            <div className={`text-[10.5px] ${roleStatusFilter === 'ALL' ? 'text-slate-200' : 'text-slate-500 dark:text-slate-400'}`}>
               {lang === 'ru' ? 'Всего проверено (в обоих)' : 'Karşılaştırılan Aktif Kadro'}
             </div>
-            <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
-              {roleComparison.totalBoth.toLocaleString('tr-TR')}
+            <div className="text-lg font-bold mt-0.5 flex items-baseline justify-between">
+              <span>{roleComparison.totalBoth.toLocaleString('tr-TR')}</span>
+              <span className="text-[10px] font-normal opacity-75">
+                {roleComparison.uniqueRealRoleCount} / {roleComparison.uniqueOfficialRoleCount} ünvan
+              </span>
             </div>
-          </div>
+          </button>
 
-          <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60">
-            <div className="text-[10.5px] text-amber-800 dark:text-amber-300">
-              {lang === 'ru' ? 'Разные названия должностей' : 'Farklı Görev / Ünvan Eşleşmesi'}
+          <button
+            type="button"
+            onClick={() => setRoleStatusFilter(roleStatusFilter === 'MATCH' ? 'ALL' : 'MATCH')}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+              roleStatusFilter === 'MATCH'
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-400'
+            }`}
+          >
+            <div className={`text-[10.5px] ${roleStatusFilter === 'MATCH' ? 'text-emerald-100' : 'text-emerald-800 dark:text-emerald-300'}`}>
+              {lang === 'ru' ? 'Соответствует (Верно)' : 'Uyumlu Görev (Doğru)'}
             </div>
-            <div className="text-lg font-bold text-amber-700 dark:text-amber-300 mt-0.5">
-              {roleComparison.diffCount.toLocaleString('tr-TR')}
+            <div className={`text-lg font-bold mt-0.5 flex items-baseline justify-between ${roleStatusFilter === 'MATCH' ? 'text-white' : 'text-emerald-700 dark:text-emerald-300'}`}>
+              <span>{roleComparison.matchCount.toLocaleString('tr-TR')}</span>
+              <span className="text-[10.5px] font-normal opacity-85">
+                %{roleComparison.totalBoth > 0 ? Math.round((roleComparison.matchCount / roleComparison.totalBoth) * 100) : 0}
+              </span>
             </div>
-          </div>
+          </button>
 
-          <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60">
-            <div className="text-[10.5px] text-emerald-800 dark:text-emerald-300">
-              {lang === 'ru' ? 'Уникальных должностей (eBA / 1С)' : 'Benzersiz Görev (Real / Resmi)'}
+          <button
+            type="button"
+            onClick={() => setRoleStatusFilter(roleStatusFilter === 'RELATED' ? 'ALL' : 'RELATED')}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+              roleStatusFilter === 'RELATED'
+                ? 'bg-sky-600 text-white border-sky-600'
+                : 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200/80 dark:border-sky-800/60 hover:border-sky-400'
+            }`}
+          >
+            <div className={`text-[10.5px] ${roleStatusFilter === 'RELATED' ? 'text-sky-100' : 'text-sky-800 dark:text-sky-300'}`}>
+              {lang === 'ru' ? 'Смежная профессия' : 'Yakın Meslek (İlişkili)'}
             </div>
-            <div className="text-lg font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
-              {roleComparison.uniqueRealRoleCount} <span className="text-xs font-normal text-slate-400">/</span>{' '}
-              {roleComparison.uniqueOfficialRoleCount}
+            <div className={`text-lg font-bold mt-0.5 flex items-baseline justify-between ${roleStatusFilter === 'RELATED' ? 'text-white' : 'text-sky-700 dark:text-sky-300'}`}>
+              <span>{roleComparison.relatedCount.toLocaleString('tr-TR')}</span>
+              <span className="text-[10.5px] font-normal opacity-85">
+                %{roleComparison.totalBoth > 0 ? Math.round((roleComparison.relatedCount / roleComparison.totalBoth) * 100) : 0}
+              </span>
             </div>
-          </div>
+          </button>
 
-          <div className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
-            <div className="text-[10.5px] text-indigo-800 dark:text-indigo-300">
-              {lang === 'ru' ? 'Точное совпадение / Пусто в ЗУП' : 'Birebir Aynı / ZUP Görev Boş'}
+          <button
+            type="button"
+            onClick={() => setRoleStatusFilter(roleStatusFilter === 'MISMATCH' ? 'ALL' : 'MISMATCH')}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+              roleStatusFilter === 'MISMATCH'
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200/80 dark:border-rose-800/60 hover:border-rose-400'
+            }`}
+          >
+            <div className={`text-[10.5px] ${roleStatusFilter === 'MISMATCH' ? 'text-rose-100' : 'text-rose-800 dark:text-rose-300'}`}>
+              {lang === 'ru' ? 'Несовпадение (Риск штрафа!)' : 'Uyumsuz Görev (Ceza Riski!)'}
             </div>
-            <div className="text-lg font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
-              {roleComparison.sameCount.toLocaleString('tr-TR')}{' '}
-              <span className="text-xs font-normal text-slate-400">/</span>{' '}
-              <span className="text-rose-600 dark:text-rose-400">{roleComparison.missingOfficialCount}</span>
+            <div className={`text-lg font-bold mt-0.5 flex items-baseline justify-between ${roleStatusFilter === 'MISMATCH' ? 'text-white' : 'text-rose-700 dark:text-rose-300'}`}>
+              <span>{(roleComparison.mismatchCount + roleComparison.missingOfficialCount).toLocaleString('tr-TR')}</span>
+              <span className="text-[10.5px] font-normal opacity-85">
+                %{roleComparison.totalBoth > 0 ? Math.round(((roleComparison.mismatchCount + roleComparison.missingOfficialCount) / roleComparison.totalBoth) * 100) : 0}
+              </span>
             </div>
-          </div>
+          </button>
         </div>
 
-        {/* Search & Only-Diff Toggle */}
+        {/* Search & Quick Risk Filter */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="relative flex-1 min-w-[220px] max-w-md">
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -2573,15 +2640,34 @@ export default function OfficialVsRealView() {
             )}
           </div>
 
-          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={roleOnlyDiff}
-              onChange={(e) => setRoleOnlyDiff(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            <span>{lang === 'ru' ? 'Только отличающиеся должности' : 'Sadece Farklı / Boş Görevleri Göster'}</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(['ALL', 'MISMATCH', 'RELATED', 'MATCH'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setRoleStatusFilter(st)}
+                className={`px-2.5 py-1 rounded-lg border font-semibold transition-all cursor-pointer ${
+                  roleStatusFilter === st
+                    ? st === 'MISMATCH'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : st === 'MATCH'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : st === 'RELATED'
+                          ? 'bg-sky-600 text-white border-sky-600'
+                          : 'bg-slate-800 text-white border-slate-800'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                }`}
+              >
+                {st === 'ALL'
+                  ? lang === 'ru' ? 'Все' : 'Tümü'
+                  : st === 'MISMATCH'
+                    ? lang === 'ru' ? 'Только риск' : 'Sadece Uyumsuz (Risk)'
+                    : st === 'RELATED'
+                      ? lang === 'ru' ? 'Смежные' : 'Yakın Meslek'
+                      : lang === 'ru' ? 'Верные' : 'Uyumlu'}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Role Comparison Table */}
@@ -2593,7 +2679,7 @@ export default function OfficialVsRealView() {
                   <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Фактическая должность (eBA Real)' : 'Real Görev (eBA Saha)'}</th>
                   <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Официальная должность (1С ЗУП)' : 'Resmi Görev (1C ZUP Должность)'}</th>
                   <th className="py-2.5 px-3 font-semibold text-right">{lang === 'ru' ? 'Кол-во чел.' : 'Kişi Sayısı'}</th>
-                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Регионы' : 'Bölgeler'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Логический анализ' : 'Mantıksal Analiz'}</th>
                   <th className="py-2.5 px-3 font-semibold text-right">{lang === 'ru' ? 'Статус' : 'Durum'}</th>
                 </tr>
               </thead>
@@ -2620,21 +2706,28 @@ export default function OfficialVsRealView() {
                       <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white">
                         {pair.count.toLocaleString('tr-TR')}
                       </td>
-                      <td className="py-2.5 px-3 text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
-                        {pair.regionList || '—'}
+                      <td className="py-2.5 px-3 text-[11px] text-slate-600 dark:text-slate-300">
+                        <div>{lang === 'ru' ? pair.reasonRu : pair.reasonTr}</div>
+                        {pair.regionList && (
+                          <div className="text-[10px] text-slate-400 truncate max-w-[220px]">{pair.regionList}</div>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        {pair.isMissingOfficial ? (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold">
+                        {pair.status === 'MATCH' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Соответствует' : 'Uyumlu (Doğru)'}
+                          </span>
+                        ) : pair.status === 'RELATED' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Смежная' : 'Yakın Meslek'}
+                          </span>
+                        ) : pair.status === 'MISSING' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold">
                             {lang === 'ru' ? 'Пусто в 1С' : 'ZUP Boş'}
                           </span>
-                        ) : pair.isSame ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
-                            {lang === 'ru' ? 'Совпадает' : 'Birebir Aynı'}
-                          </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold">
-                            {lang === 'ru' ? 'Различается' : 'Farklı Ünvan'}
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Несовпадение (Риск)' : 'Uyumsuz (Risk)'}
                           </span>
                         )}
                       </td>
@@ -2663,7 +2756,7 @@ export default function OfficialVsRealView() {
                     </td>
                   </tr>
                 ) : (
-                  paginatedRolePeople.map(({ record: r, realRole, officialRole, isSame, isMissingOfficial }) => (
+                  paginatedRolePeople.map(({ record: r, realRole, officialRole, ebaOfficialRole, status, reasonTr, reasonRu }) => (
                     <tr key={`role-${r.id}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
                         <div>{r.sicil_no}</div>
@@ -2680,21 +2773,37 @@ export default function OfficialVsRealView() {
                         <div className="text-[10.5px] text-slate-400 truncate max-w-[160px]">{r.proje_adi}</div>
                       </td>
                       <td className="py-2 px-3 font-medium text-emerald-800 dark:text-emerald-300">{realRole}</td>
-                      <td className="py-2 px-3 font-medium text-indigo-800 dark:text-indigo-300">{officialRole}</td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
-                        {isMissingOfficial ? (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold">
-                            {lang === 'ru' ? 'Пусто в 1С' : 'ZUP Boş'}
-                          </span>
-                        ) : isSame ? (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
-                            {lang === 'ru' ? 'Совпадает' : 'Birebir Aynı'}
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold">
-                            {lang === 'ru' ? 'Различается' : 'Farklı Ünvan'}
-                          </span>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-indigo-800 dark:text-indigo-300">{officialRole}</div>
+                        {ebaOfficialRole && (
+                          <div className="text-[10px] text-slate-400 truncate max-w-[230px]" title={ebaOfficialRole}>
+                            eBA Kart: {ebaOfficialRole}
+                          </div>
                         )}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <div className="flex flex-col items-end gap-0.5">
+                          {status === 'MATCH' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold whitespace-nowrap">
+                              {lang === 'ru' ? 'Соответствует' : 'Uyumlu (Doğru)'}
+                            </span>
+                          ) : status === 'RELATED' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 text-[10.5px] font-semibold whitespace-nowrap">
+                              {lang === 'ru' ? 'Смежная' : 'Yakın Meslek'}
+                            </span>
+                          ) : status === 'MISSING' ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold whitespace-nowrap">
+                              {lang === 'ru' ? 'Пусто в 1С' : 'ZUP Boş'}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold whitespace-nowrap">
+                              {lang === 'ru' ? 'Несовпадение (Риск)' : 'Uyumsuz (Risk)'}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-400 max-w-[190px] truncate" title={lang === 'ru' ? reasonRu : reasonTr}>
+                            {lang === 'ru' ? reasonRu : reasonTr}
+                          </span>
+                        </div>
                       </td>
                     </tr>
                   ))
