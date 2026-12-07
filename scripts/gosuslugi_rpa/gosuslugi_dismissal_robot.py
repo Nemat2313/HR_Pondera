@@ -51,6 +51,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 from company_guard import (
     WrongCompanyAccountError,
+    resolve_effective_expected_company,
     verify_gosuslugi_header_company,
     verify_verno_screen_company,
 )
@@ -535,20 +536,20 @@ class GosuslugiDismissalBot:
                         'выберите значение',
                         'должно содержать',
                         'не может быть',
-                        'укажите ',
                     ];
                     const candidates = Array.from(document.querySelectorAll(
-                        '.error-label, .error-text, .field-error, .invalid-feedback, lib-error-label, [class*="error"], span, div, p'
+                        '.error-label, .error-text, .field-error, .invalid-feedback, lib-error-label, [class*="error-label"], [class*="error-text"], span, p'
                     ));
                     for (const el of candidates) {
                         if (!isVis(el)) continue;
-                        if (el.children && el.children.length > 2) continue;
+                        if (el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H3') continue;
+                        if (el.children && el.children.length > 0) continue;
                         const txt = (el.innerText || '').trim();
-                        if (!txt || txt.length > 140) continue;
+                        if (!txt || txt.length > 100 || txt.includes('\\n')) continue;
                         const low = txt.toLowerCase();
                         const isCue = errCues.some(c => low.includes(c));
                         const cls = (el.className || '').toString().toLowerCase();
-                        const isErrClass = (cls.includes('error') || cls.includes('invalid')) && !cls.includes('modal');
+                        const isErrClass = (cls.includes('error-label') || cls.includes('error-text') || cls.includes('field-error')) && !cls.includes('modal');
                         if (!isCue && !isErrClass) continue;
                         if (isErrClass && txt.length < 4) continue;
                         // Try to find the closest field label
@@ -672,12 +673,13 @@ class GosuslugiDismissalBot:
                 self.page.wait_for_timeout(200)
                 self.check_and_handle_error_modal()
 
-            val_errors = self._collect_step_validation_errors()
-
-            if not continue_ready or val_errors:
+            # If 'Продолжить' is DISABLED (grey), inspect validation errors and auto-repair this page.
+            # If 'Продолжить' IS ENABLED (blue), trust Gosuslugi and click it immediately!
+            if not continue_ready:
+                val_errors = self._collect_step_validation_errors()
                 last_err_summary = "; ".join(val_errors) if val_errors else "кнопка «Продолжить» неактивна (серая)"
                 logger.warning(
-                    f"⚠️ [{step_name}] Проверка не пройдена (Попытка {attempt}/{max_repair_attempts}): {last_err_summary}"
+                    f"⚠️ [{step_name}] Кнопка «Продолжить» неактивна (Попытка {attempt}/{max_repair_attempts}): {last_err_summary}"
                 )
                 if attempt < max_repair_attempts:
                     continue
@@ -1143,6 +1145,18 @@ class GosuslugiDismissalBot:
         """
         okved_code = str(self.cfg.get("OKVED_CODE") or DEFAULT_CONFIG["OKVED_CODE"]).strip()
         okved_text = str(self.cfg.get("OKVED_TEXT") or DEFAULT_CONFIG["OKVED_TEXT"]).strip()
+
+        # Company-specific OKVED guarantee:
+        # ООО "МОНТАЖЭНЕРГОСТРОЙ" (MES) -> 42.21, Строительство инженерных коммуникаций для водоснабжения и водоотведения, газоснабжения
+        # ООО "2А МОНТЕК" (MONTEK)      -> 41.20, Строительство жилых и нежилых зданий (existing default)
+        try:
+            comp_ident = resolve_effective_expected_company(self.cfg, self.current_row)
+            if comp_ident and comp_ident.get("key") == "MES":
+                okved_code = "42.21"
+                okved_text = "Строительство инженерных коммуникаций для водоснабжения и водоотведения, газоснабжения"
+        except Exception:
+            pass
+
         logger.info(f"Step 7: Selecting OKVED {okved_code} ({okved_text})...")
 
         self.wait_for_page_stable(
@@ -1152,13 +1166,10 @@ class GosuslugiDismissalBot:
             settle_ms=300,
         )
 
-        # Build strict match keywords strictly for the configured OKVED (never hardcoded 43.29!)
+        # Strict match keywords: match ONLY the exact OKVED code or full text (never short 3-word prefixes that could match 42.22!)
         match_kws = [okved_code] if okved_code else []
         if okved_text:
             match_kws.append(okved_text)
-            ok_words = okved_text.split()
-            if len(ok_words) >= 3:
-                match_kws.append(" ".join(ok_words[:3]))
 
         ok = self.select_lookup_option_mvd_style(
             input_selector="input#dic12, input[id*='dic12']",
@@ -1167,7 +1178,7 @@ class GosuslugiDismissalBot:
             step_label=f"Step 7 (ОКВЭД {okved_code})",
             click_continue_after=True,
             max_attempts=3,
-            progressive_prefix_words=3,
+            progressive_prefix_words=5 if len((okved_text or "").split()) >= 5 else 3,
         )
         # Fallback: try searching directly by OKVED code (e.g. '42.21') if text lookup didn't select
         if not ok and okved_code and okved_code != okved_text:
