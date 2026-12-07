@@ -563,7 +563,7 @@ export async function GET(request: Request) {
     // Load Gosuslugi RPA submission history
     const submissionMap = new Map<
       string,
-      { appNo: string; status: string; submittedAt: string }
+      { appNo: string; status: string; submittedAt: string; pdfFilename: string; statusPdfFilename: string }
     >();
     try {
       const subExists = db
@@ -572,15 +572,23 @@ export async function GET(request: Request) {
         )
         .get() as { c: number } | undefined;
       if (subExists && subExists.c > 0) {
+        const subCols = (
+          db.prepare('PRAGMA table_info(gosuslugi_submissions)').all() as { name: string }[]
+        ).map((c) => c.name);
+        const hasStatusPdf = subCols.includes('status_pdf_filename');
         const subRows = db
           .prepare(
-            'SELECT sicil_no, application_no, gosuslugi_status, submitted_at FROM gosuslugi_submissions WHERE notification_type = ? ORDER BY id DESC'
+            `SELECT sicil_no, application_no, gosuslugi_status, submitted_at, COALESCE(pdf_filename, '') as pdf_filename${
+              hasStatusPdf ? ", COALESCE(status_pdf_filename, '') as status_pdf_filename" : ''
+            } FROM gosuslugi_submissions WHERE LOWER(notification_type) = LOWER(?) ORDER BY id DESC`
           )
           .all(mode) as {
           sicil_no: string;
           application_no: string;
           gosuslugi_status: string;
           submitted_at: string;
+          pdf_filename?: string;
+          status_pdf_filename?: string;
         }[];
         for (const sr of subRows) {
           const exact = String(sr.sicil_no || '').trim();
@@ -589,6 +597,8 @@ export async function GET(request: Request) {
             appNo: String(sr.application_no || ''),
             status: String(sr.gosuslugi_status || 'Отправлено'),
             submittedAt: String(sr.submitted_at || ''),
+            pdfFilename: String(sr.pdf_filename || ''),
+            statusPdfFilename: String(sr.status_pdf_filename || ''),
           };
           if (exact && !submissionMap.has(exact)) submissionMap.set(exact, val);
           if (norm && !submissionMap.has(norm)) submissionMap.set(norm, val);
@@ -1054,6 +1064,9 @@ export async function GET(request: Request) {
         notificationInfo,
         applicationNo: dbSub?.appNo,
         gosuslugiStatus: dbSub?.status,
+        pdfFilename: dbSub?.pdfFilename || '',
+        statusPdfFilename: dbSub?.statusPdfFilename || '',
+        submittedAt: dbSub?.submittedAt || '',
         exitReason,
         projectName: effProject,
         zupDepartment: formatZupBranchShort(zr.zup_department, 'ru') || zr.zup_department || '',

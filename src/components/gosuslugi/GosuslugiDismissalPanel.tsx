@@ -413,11 +413,37 @@ export default function GosuslugiDismissalPanel({
     excludedTransfersCount: number;
     ebaEnrichedCount: number;
   } | null>(null);
-  const [exitPeriod, setExitPeriod] = useState<DismissalPeriodFilter>('3d');
+  const [exitPeriod, setExitPeriod] = useState<DismissalPeriodFilter>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = sessionStorage.getItem(`pondera_gosuslugi_period_${notificationMode}`);
+      if (saved === '1d' || saved === '3d' || saved === '7d' || saved === '30d' || saved === 'all') {
+        return saved;
+      }
+    }
+    return '3d';
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [pastedSicils, setPastedSicils] = useState<string[]>([]);
   const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
-  const [queueFilter, setQueueFilter] = useState<QueueFilterMode>('all');
+  const [queueFilter, setQueueFilter] = useState<QueueFilterMode>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = sessionStorage.getItem(`pondera_gosuslugi_queue_${notificationMode}`);
+      if (saved === 'all' || saved === 'ready' || saved === 'unnotified' || saved === 'notified' || saved === 'invalid' || saved === 'sent') {
+        return saved;
+      }
+    }
+    return 'all';
+  });
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem(`pondera_gosuslugi_period_${notificationMode}`, exitPeriod);
+    }
+  }, [exitPeriod, notificationMode]);
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem(`pondera_gosuslugi_queue_${notificationMode}`, queueFilter);
+    }
+  }, [queueFilter, notificationMode]);
   const [isLoadingDb, setIsLoadingDb] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [isRefreshingServer, setIsRefreshingServer] = useState(false);
@@ -624,10 +650,12 @@ export default function GosuslugiDismissalPanel({
         }));
       })
       .catch(() => { });
+    // Auto-load 1C ZUP + eBA candidates on mount / tab switch so lists & "Daha Önce Bildirilenler" never reset to 0
+    handleLoadFromDatabase();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [notificationMode]);
   const [isStartingRobot, setIsStartingRobot] = useState(false);
   const [isStoppingRobot, setIsStoppingRobot] = useState(false);
   const [isTogglingPause, setIsTogglingPause] = useState(false);
@@ -1630,12 +1658,23 @@ export default function GosuslugiDismissalPanel({
   };
 
   const handleDownloadServerPdfZip = async (pdfType: 'receipt' | 'status') => {
-    const filenames = serverSubmittedList
+    const srvFiles = serverSubmittedList
       .map((r) => String(pdfType === 'status' ? r.status_pdf_filename || '' : r.pdf_filename || '').trim())
       .filter(Boolean);
-    const appNos = serverSubmittedList
+    const workerFiles = syncedWorkers
+      .filter((w) => w.alreadyNotified || w.status === 'success' || Boolean(w.applicationNo))
+      .map((w) => String(pdfType === 'status' ? w.statusPdfFilename || '' : w.pdfFilename || '').trim())
+      .filter(Boolean);
+    const filenames = Array.from(new Set([...srvFiles, ...workerFiles]));
+
+    const srvApps = serverSubmittedList
       .map((r) => String(r.application_no || '').trim())
       .filter(Boolean);
+    const workerApps = syncedWorkers
+      .filter((w) => w.alreadyNotified || w.status === 'success' || Boolean(w.applicationNo))
+      .map((w) => String(w.applicationNo || '').trim())
+      .filter(Boolean);
+    const appNos = Array.from(new Set([...srvApps, ...workerApps]));
     if (filenames.length === 0 && appNos.length === 0) {
       showNotice(
         'info',
@@ -2320,6 +2359,38 @@ export default function GosuslugiDismissalPanel({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {(queueFilter === 'notified' || alreadyNotifiedCount > 0 || serverSubmittedList.length > 0) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadServerPdfZip('receipt')}
+                  disabled={isDownloadingZip}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/70 dark:hover:bg-blue-900/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold cursor-pointer disabled:opacity-45 shadow-2xs"
+                  title={
+                    lang === 'ru'
+                      ? 'Скачать все PDF квитанции отправленных заявлений (ZIP)'
+                      : 'Daha önce gönderilenlerin dekont PDF dosyalarını indir (ZIP)'
+                  }
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Скачать PDF' : 'PDF İndir'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadServerPdfZip('status')}
+                  disabled={isDownloadingZip}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/70 dark:hover:bg-violet-900/70 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-xs font-bold cursor-pointer disabled:opacity-45 shadow-2xs"
+                  title={
+                    lang === 'ru'
+                      ? 'Скачать все A4 Статус PDF отправленных заявлений (ZIP)'
+                      : 'Daha önce gönderilenlerin A4 Statü PDF dosyalarını indir (ZIP)'
+                  }
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Скачать Статус PDF' : 'Statü PDF İndir'}</span>
+                </button>
+              </>
+            )}
             <div className="relative w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
