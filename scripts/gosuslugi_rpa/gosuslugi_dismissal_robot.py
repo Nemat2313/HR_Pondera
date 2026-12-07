@@ -473,18 +473,196 @@ class GosuslugiDismissalBot:
                             }
                         }
                         if (!cont) return false;
+                        const st = window.getComputedStyle(cont);
                         const libWrap = cont.closest('lib-button, epgu-cf-ui-button');
                         const isDisabled =
                             cont.disabled ||
                             cont.getAttribute('disabled') !== null ||
+                            cont.getAttribute('aria-disabled') === 'true' ||
+                            st.pointerEvents === 'none' ||
                             (cont.className || '').includes('disabled') ||
-                            (libWrap && ((libWrap.className || '').includes('disabled') || libWrap.getAttribute('disabled') !== null));
+                            (cont.className || '').includes('loader') ||
+                            (libWrap && (
+                                (libWrap.className || '').includes('disabled') ||
+                                libWrap.getAttribute('disabled') !== null ||
+                                libWrap.getAttribute('aria-disabled') === 'true'
+                            ));
                         return !isDisabled;
                     }"""
                 )
             )
         except Exception:
             return False
+
+    def _collect_step_validation_errors(self) -> List[str]:
+        """
+        Scans the visible Gosuslugi form for any red validation errors
+        (e.g. 'Обязательно для заполнения', 'Неверный формат', invalid fields)
+        and returns a deduplicated list of 'FieldLabel: ErrorText' strings.
+        """
+        try:
+            errs = self.page.evaluate(
+                """() => {
+                    const out = [];
+                    const seen = new Set();
+                    const isVis = (el) => {
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        if (r.width < 2 || r.height < 2) return false;
+                        const st = window.getComputedStyle(el);
+                        return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0.05;
+                    };
+                    const errCues = [
+                        'обязательно для заполнения',
+                        'неверный формат',
+                        'некорректн',
+                        'заполните поле',
+                        'выберите значение',
+                        'должно содержать',
+                        'не может быть',
+                        'укажите ',
+                    ];
+                    const candidates = Array.from(document.querySelectorAll(
+                        '.error-label, .error-text, .field-error, .invalid-feedback, lib-error-label, [class*="error"], span, div, p'
+                    ));
+                    for (const el of candidates) {
+                        if (!isVis(el)) continue;
+                        if (el.children && el.children.length > 2) continue;
+                        const txt = (el.innerText || '').trim();
+                        if (!txt || txt.length > 140) continue;
+                        const low = txt.toLowerCase();
+                        const isCue = errCues.some(c => low.includes(c));
+                        const cls = (el.className || '').toString().toLowerCase();
+                        const isErrClass = (cls.includes('error') || cls.includes('invalid')) && !cls.includes('modal');
+                        if (!isCue && !isErrClass) continue;
+                        if (isErrClass && txt.length < 4) continue;
+                        // Try to find the closest field label
+                        let label = '';
+                        const wrap = el.closest('lib-lookup, lib-input, lib-date-picker, epgu-cf-ui-input, .form-group, .field-wrapper, .control-wrapper') || el.parentElement;
+                        if (wrap) {
+                            const lblEl = wrap.querySelector('label, .label, .field-label, .title');
+                            if (lblEl && lblEl !== el) {
+                                label = (lblEl.innerText || '').trim().split('\\n')[0].slice(0, 50);
+                            }
+                        }
+                        const msg = label && !txt.toLowerCase().startsWith(label.toLowerCase()) ? `${label}: ${txt}` : txt;
+                        if (!seen.has(msg)) {
+                            seen.add(msg);
+                            out.push(msg);
+                        }
+                    }
+                    return out.slice(0, 8);
+                }"""
+            )
+            if isinstance(errs, list):
+                return [str(x) for x in errs if str(x).strip()]
+        except Exception:
+            pass
+        return []
+
+    def _verify_and_advance_step(
+        self,
+        step_name: str,
+        fill_fn,
+        next_expected_selectors: str,
+        current_gone_selectors: str,
+        max_repair_attempts: int = 3,
+        transition_timeout_sec: int = 15,
+    ) -> bool:
+        """
+        Strict VKS-style Step Gate & Auto-Repair Loop:
+        1) Runs `fill_fn(attempt)` to populate (or repair) all fields on the current page.
+        2) Waits for Angular validation, then checks BOTH:
+           - 'Продолжить' button is ENABLED (blue, clickable)
+           - ZERO visible red validation errors (e.g. 'Обязательно для заполнения')
+        3) If 'Продолжить' is disabled OR any field has an error, logs the exact problematic field(s)
+           and IMMEDIATELY re-runs `fill_fn(attempt)` (up to `max_repair_attempts` times).
+        4) Only clicks 'Продолжить' when enabled, then verifies the current page actually transitioned
+           to the next step (`current_gone_selectors` disappeared or `next_expected_selectors` appeared).
+        5) NEVER marches into the next step while still stuck on the current page!
+        """
+        last_err_summary = ""
+        for attempt in range(1, max_repair_attempts + 1):
+            self.check_and_handle_error_modal()
+            if attempt > 1:
+                logger.warning(
+                    f"🔁 [{step_name}] Авто-исправление (Попытка {attempt}/{max_repair_attempts}): "
+                    f"повторно заполняем поля страницы ({last_err_summary or 'кнопка «Продолжить» была неактивна'})..."
+                )
+                try:
+                    self.page.evaluate("() => window.scrollTo(0, 0)")
+                except Exception:
+                    pass
+                self.page.wait_for_timeout(450)
+
+            # 1) Populate / repair all fields on this page
+            fill_fn(attempt)
+
+            # 2) Blur active input so Angular runs final field validation & activates 'Продолжить'
+            try:
+                self.page.evaluate(
+                    "() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }"
+                )
+            except Exception:
+                pass
+
+            # Wait up to 2.5s for 'Продолжить' to turn blue
+            continue_ready = False
+            for _chk in range(10):
+                self.page.wait_for_timeout(250)
+                self.check_and_handle_error_modal()
+                if self._is_continue_ready_js():
+                    continue_ready = True
+                    break
+
+            val_errors = self._collect_step_validation_errors()
+
+            if not continue_ready or val_errors:
+                last_err_summary = "; ".join(val_errors) if val_errors else "кнопка «Продолжить» неактивна (серая)"
+                logger.warning(
+                    f"⚠️ [{step_name}] Проверка перед переходом не пройдена "
+                    f"(Попытка {attempt}/{max_repair_attempts}): {last_err_summary}"
+                )
+                if attempt < max_repair_attempts:
+                    continue
+                err_msg = (
+                    f"Ошибка [{step_name}]: Не удалось активировать кнопку «Продолжить» после "
+                    f"{max_repair_attempts} попыток ({last_err_summary}). Переход к следующему шагу отменён."
+                )
+                logger.error(err_msg)
+                raise RuntimeError(err_msg)
+
+            # 3) All fields valid & 'Продолжить' is active (blue) -> click and verify page transition!
+            logger.info(f"✅ [{step_name}] Все поля заполнены, кнопка «Продолжить» активна -> переходим дальше...")
+            for _click_try in range(2):
+                self._click_continue_js_and_mouse()
+                if self.wait_for_page_stable(
+                    expected_selectors=next_expected_selectors,
+                    gone_selectors=current_gone_selectors,
+                    step_label=f"{step_name} -> переход",
+                    timeout_sec=transition_timeout_sec,
+                    settle_ms=350,
+                ):
+                    return True
+                self.check_and_handle_error_modal()
+                # Check if current page is already gone (e.g. Gosuslugi jumped to an intermediate screen)
+                try:
+                    if current_gone_selectors and self.page.locator(current_gone_selectors).count() == 0:
+                        return True
+                except Exception:
+                    pass
+                # If clicking triggered a new validation error on the current page, break to repair loop!
+                post_errors = self._collect_step_validation_errors()
+                if post_errors or not self._is_continue_ready_js():
+                    last_err_summary = "; ".join(post_errors) if post_errors else "форма осталась на текущем шаге"
+                    break
+
+        err_msg = (
+            f"Ошибка [{step_name}]: Страница не перешла к следующему шагу после {max_repair_attempts} попыток "
+            f"({last_err_summary or 'кнопка «Продолжить» не сработала'}). Ввод данных следующего шага отменён."
+        )
+        logger.error(err_msg)
+        raise RuntimeError(err_msg)
 
     def _click_continue_js_and_mouse(self) -> bool:
         """Clicks the active 'Продолжить' button via BOTH DOM JS events and physical mouse coordinates (x, y)."""
@@ -1241,21 +1419,45 @@ class GosuslugiDismissalBot:
 
         ctz_lower = ctz_val.lower()
 
-        for attempt in range(1, 3):
+        def _is_citizenship_confirmed() -> str:
+            try:
+                return str(
+                    self.page.evaluate(
+                        """(want) => {
+                            const el = document.querySelector('lib-lookup .displayed.lookup-item, .displayed.lookup-item');
+                            if (el) {
+                                const r = el.getBoundingClientRect();
+                                if (r.width > 5 && r.height > 5) {
+                                    const txt = (el.innerText || el.textContent || '').trim();
+                                    if (txt && txt.toLowerCase().includes(want)) return txt;
+                                }
+                            }
+                            const inp = document.querySelector("#dic13_ctz, input[id*='ctz']");
+                            if (inp) {
+                                const wrap = inp.closest('lib-lookup') || inp.parentElement;
+                                const hasErr = wrap && /обязательно|некорректн/i.test(wrap.innerText || '');
+                                const val = (inp.value || '').trim();
+                                // Only trust input value if no error and lookup list is closed
+                                const listOpen = !!document.querySelector('#lookup-list-wrap .lookup-item:not(.displayed)');
+                                if (!hasErr && !listOpen && val.toLowerCase().includes(want)) {
+                                    const disp = wrap && wrap.querySelector('.displayed');
+                                    if (disp) return val;
+                                }
+                            }
+                            return '';
+                        }""",
+                        ctz_lower,
+                    )
+                    or ""
+                )
+            except Exception:
+                return ""
+
+        for attempt in range(1, 5):
             self.check_and_handle_error_modal()
             try:
                 # 1) Quick check if `.displayed.lookup-item` already shows the right country
-                already_selected = self.page.evaluate(
-                    """(want) => {
-                        const el = document.querySelector('lib-lookup .displayed.lookup-item, .displayed.lookup-item');
-                        if (!el) return '';
-                        const r = el.getBoundingClientRect();
-                        if (r.width === 0 || r.height === 0) return '';
-                        const txt = (el.innerText || el.textContent || '').trim();
-                        return txt.toLowerCase().includes(want) ? txt : '';
-                    }""",
-                    ctz_lower,
-                )
+                already_selected = _is_citizenship_confirmed()
                 if already_selected:
                     logger.info(f"Step 8: Гражданство already verified as '{already_selected}'.")
                     return True
@@ -1270,6 +1472,7 @@ class GosuslugiDismissalBot:
                         }
                     }"""
                 )
+                self.page.wait_for_timeout(120)
 
                 ctz_inp = self.page.locator(
                     "#dic13_ctz:visible, input[id*='ctz']:visible, lib-lookup input.search-input:visible"
@@ -1278,21 +1481,22 @@ class GosuslugiDismissalBot:
                     return False
 
                 try:
-                    ctz_inp.scroll_into_view_if_needed(timeout=1000)
+                    ctz_inp.scroll_into_view_if_needed(timeout=1500)
                 except Exception:
                     pass
 
                 # 2) Focus #dic13_ctz, clear any text, and type so Angular filters the list
-                ctz_inp.click(timeout=1500)
-                self.page.wait_for_timeout(80)
+                query_text = ctz_val if attempt <= 2 else (ctz_val[:4] if len(ctz_val) > 4 else ctz_val)
+                ctz_inp.click(timeout=2000)
+                self.page.wait_for_timeout(150)
                 self.page.keyboard.press("Control+A")
                 self.page.keyboard.press("Backspace")
-                self.page.wait_for_timeout(80)
-                ctz_inp.press_sequentially(ctz_val, delay=35)
+                self.page.wait_for_timeout(120)
+                ctz_inp.press_sequentially(query_text, delay=40 if attempt == 1 else 65)
 
-                # 3) Poll every 150ms (up to 2.1s max) and click the matching country option once it appears
+                # 3) Poll every 150ms (up to 5.25s max) and click the matching country option once it appears
                 clicked_country = False
-                for _ in range(14):
+                for _ in range(35):
                     self.check_and_handle_error_modal()
                     self.page.wait_for_timeout(150)
                     try:
@@ -1324,38 +1528,49 @@ class GosuslugiDismissalBot:
                                 }
                                 if (chosen) {
                                     const clickable = chosen.el.closest('.lookup-item, [role="option"], li') || chosen.el;
+                                    clickable.scrollIntoView({ block: 'nearest' });
+                                    const cr = clickable.getBoundingClientRect();
                                     clickable.click();
                                     clickable.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
                                     clickable.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
                                     clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                                    return { x: chosen.r.left + chosen.r.width / 2, y: chosen.r.top + chosen.r.height / 2, text: chosen.txt };
+                                    return { x: cr.left + cr.width / 2, y: cr.top + cr.height / 2, text: chosen.txt };
                                 }
                                 return null;
                             }""",
                             ctz_val,
                         )
                         if isinstance(dom_clicked, dict) and dom_clicked.get("x") and dom_clicked.get("y"):
-                            logger.info(f"Step 8: Selecting Гражданство option '{dom_clicked.get('text')}'...")
+                            logger.info(f"Step 8: Selecting Гражданство option '{dom_clicked.get('text')}' (attempt {attempt}/4)...")
                             self.page.mouse.click(float(dom_clicked["x"]), float(dom_clicked["y"]))
                             clicked_country = True
-                            self.page.wait_for_timeout(250)
+                            self.page.wait_for_timeout(350)
                             break
                     except Exception:
                         pass
 
-                if clicked_country:
+                if not clicked_country:
+                    # Keyboard fallback ONLY if dropdown failed to match via DOM — still MUST verify below!
+                    self.page.keyboard.press("ArrowDown")
+                    self.page.wait_for_timeout(150)
+                    self.page.keyboard.press("Enter")
+                    self.page.wait_for_timeout(300)
+
+                # 4) STRICT VERIFICATION: confirm '.displayed.lookup-item' actually locked the country!
+                confirmed = _is_citizenship_confirmed()
+                if confirmed:
+                    logger.info(f"Step 8: ✅ Гражданство подтверждено в поле: '{confirmed}'.")
                     return True
 
-                # Keyboard fallback if option list didn't match via DOM
-                self.page.keyboard.press("ArrowDown")
-                self.page.wait_for_timeout(100)
-                self.page.keyboard.press("Enter")
-                self.page.wait_for_timeout(200)
-                return True
+                logger.warning(
+                    f"Step 8: ⚠️ Гражданство «{ctz_val}» не зафиксировалось в поле (попытка {attempt}/4) — повторяем..."
+                )
+                self.page.wait_for_timeout(400)
             except Exception as e:
                 logger.debug(f"fill_citizenship_strict attempt {attempt} note: {e}")
-                self.page.wait_for_timeout(200)
+                self.page.wait_for_timeout(350)
 
+        logger.warning(f"Step 8: ❌ Не удалось выбрать гражданство «{ctz_val}» за 4 попытки.")
         return False
 
     def set_address_checkbox(self, label_text: str, form_control_name: str, should_check: bool):
@@ -3123,86 +3338,82 @@ class GosuslugiDismissalBot:
             if otch_clean.lower() in empty_placeholders:
                 otch_clean = ""
 
-        self.type_masked_input(
-            "#si13_lastNameRu:visible, input[name*='lastNameRu']:visible, input[id*='lastNameRu']:visible",
-            fam_clean,
-        )
-        self.type_masked_input(
-            "#si13_firstNameRu:visible, input[name*='firstNameRu']:visible, input[id*='firstNameRu']:visible",
-            imya_clean,
-        )
-        if otch_clean:
-            self.type_masked_input(
-                "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible",
-                otch_clean,
-            )
-        else:
-            # Ensure Отчество field stays completely empty even if browser/draft pre-filled something
-            try:
-                sec_loc = self.page.locator(
-                    "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible"
-                ).first
-                if sec_loc.count() > 0 and (sec_loc.input_value() or "").strip():
-                    sec_loc.click(timeout=1500)
-                    self.page.keyboard.press("Control+A")
-                    self.page.keyboard.press("Backspace")
-                    self.page.keyboard.press("Tab")
-            except Exception:
-                pass
-
-        # Birth date (uses di13_birth / lib-date-picker input / label 'Дата рождения')
         bdate_str = str(row.get("ДатаРождения", "")).strip()
-        self.fill_date_input_smart(
-            primary_selector="input[name='di13_birth']:visible, input#di13_birth:visible, input[id*='birth']:visible, lib-date-picker input:visible",
-            label_keywords=["дата рождения", "рождения"],
-            value=bdate_str,
-        )
-        self.page.wait_for_timeout(300)
-
-        # Citizenship (#dic13_ctz via strict lookup)
         citizenship = str(row.get("ТекущееГражданство", "Узбекистан")).strip()
-        self.fill_citizenship_strict(citizenship)
-
-        # Place of birth (#si13_pob)
         pob_val = self.sanitize_cyrillic_field(
             str(row.get("МестоРождения") or citizenship).strip(),
             "Республика Узбекистан",
         )
-        self.type_masked_input(
-            "#si13_pob:visible, input[name*='pob']:visible, input[id*='pob']:visible",
-            pob_val,
-        )
-
-        # Gender selection
         gender = str(row.get("Пол", "Мужской")).strip()
         gender_label = "Женский" if gender.lower().startswith("ж") or gender.lower().startswith("k") else "Мужской"
-        gender_loc = self.page.locator(
-            f"label.radio:has-text('{gender_label}'):visible, "
-            f"lib-radio:has-text('{gender_label}') label:visible, "
-            f"span:has-text('{gender_label}'):visible, "
-            f"label:has-text('{gender_label}'):visible"
-        )
-        if gender_loc.count() > 0:
-            try:
-                gender_loc.first.click(timeout=2500)
-            except Exception:
-                pass
-        self.page.wait_for_timeout(500)
 
-        # Click 'Продолжить' and ensure clean transition to Step 9 (wait for page stable & Step 8 gone)
-        for _ in range(4):
-            self._click_continue_js_and_mouse()
-            if self.wait_for_page_stable(
-                expected_selectors="#number, input[name*='number'], #si14_issuedBy_125, input[name*='issuedBy']",
-                gone_selectors="#si13_lastNameRu, input[name*='lastNameRu']",
-                step_label="Step 8->9 (Паспорт)",
-                timeout_sec=12,
-                settle_ms=350,
-            ):
-                break
-            self.check_and_handle_error_modal()
-            if self.page.locator("#si13_lastNameRu:visible, input[name*='lastNameRu']:visible").count() == 0:
-                break
+        def _fill_step8_personal(attempt_no: int):
+            self.type_masked_input(
+                "#si13_lastNameRu:visible, input[name*='lastNameRu']:visible, input[id*='lastNameRu']:visible",
+                fam_clean,
+            )
+            self.type_masked_input(
+                "#si13_firstNameRu:visible, input[name*='firstNameRu']:visible, input[id*='firstNameRu']:visible",
+                imya_clean,
+            )
+            if otch_clean:
+                self.type_masked_input(
+                    "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible",
+                    otch_clean,
+                )
+            else:
+                try:
+                    sec_loc = self.page.locator(
+                        "#si13_secondNameRu:visible, input[name*='secondNameRu']:visible, input[id*='secondNameRu']:visible"
+                    ).first
+                    if sec_loc.count() > 0 and (sec_loc.input_value() or "").strip():
+                        sec_loc.click(timeout=1500)
+                        self.page.keyboard.press("Control+A")
+                        self.page.keyboard.press("Backspace")
+                        self.page.keyboard.press("Tab")
+                except Exception:
+                    pass
+
+            # Birth date (uses di13_birth / lib-date-picker input / label 'Дата рождения')
+            self.fill_date_input_smart(
+                primary_selector="input[name='di13_birth']:visible, input#di13_birth:visible, input[id*='birth']:visible, lib-date-picker input:visible",
+                label_keywords=["дата рождения", "рождения"],
+                value=bdate_str,
+            )
+            self.page.wait_for_timeout(300)
+
+            # Citizenship (#dic13_ctz via strict lookup with DOM confirmation)
+            self.fill_citizenship_strict(citizenship)
+
+            # Place of birth (#si13_pob)
+            self.type_masked_input(
+                "#si13_pob:visible, input[name*='pob']:visible, input[id*='pob']:visible",
+                pob_val,
+            )
+
+            # Gender selection
+            gender_loc = self.page.locator(
+                f"label.radio:has-text('{gender_label}'):visible, "
+                f"lib-radio:has-text('{gender_label}') label:visible, "
+                f"span:has-text('{gender_label}'):visible, "
+                f"label:has-text('{gender_label}'):visible"
+            )
+            if gender_loc.count() > 0:
+                try:
+                    gender_loc.first.click(timeout=2500)
+                except Exception:
+                    pass
+            self.page.wait_for_timeout(400)
+
+        # Strict verification + auto-repair loop: NEVER advance to Step 9 (Паспорт) unless Step 8 is valid & transitioned!
+        self._verify_and_advance_step(
+            step_name="Step 8 (ФИО и Гражданство)",
+            fill_fn=_fill_step8_personal,
+            next_expected_selectors="#number, input[name*='number'], #si14_issuedBy_125, input[name*='issuedBy']",
+            current_gone_selectors="#si13_lastNameRu:visible, input[name*='lastNameRu']:visible",
+            max_repair_attempts=3,
+            transition_timeout_sec=15,
+        )
 
         # Step 9: Passport Details
         logger.info(f"Step 9: Filling Passport {row.get('СерияПаспорта')} {row.get('НомерПаспорта')}...")
@@ -3218,56 +3429,43 @@ class GosuslugiDismissalBot:
         pass_num.wait_for(state="visible", timeout=max_wait_sec * 1000)
 
         p_series_val = str(row.get("СерияПаспорта", "")).strip()
-        if p_series_val and p_series_val.lower() not in ("нет", "-", "не заполнено"):
-            self.type_masked_input(
-                "#series:visible, input[name*='series']:visible, input[id*='series']:visible",
-                p_series_val,
-            )
-        self.type_masked_input(
-            "#number:visible, input[name*='number']:visible, input[id*='number']:visible",
-            str(row.get("НомерПаспорта", "")).strip(),
-        )
-
-        # Passport Issue Date (di14_issue / lib-date-picker input / label 'Дата выдачи')
+        p_number_val = str(row.get("НомерПаспорта", "")).strip()
         pass_date = str(row.get("ДатаВыдачи", "")).strip()
-        self.fill_date_input_smart(
-            primary_selector="input[name='di14_issue']:visible, input#di14_issue:visible, input[id*='issue']:visible, lib-date-picker input:visible",
-            label_keywords=["дата выдачи", "выдачи"],
-            value=pass_date,
-        )
-
-        # Issued by (#si14_issuedBy_125)
         issued_by = self.sanitize_cyrillic_field(
             str(row.get("ПаспортКемВыдан", "")).strip() or "МВД",
             "МВД",
             allow_digits=True,
         )
-        self.type_masked_input(
-            "#si14_issuedBy_125:visible, input[name*='issuedBy']:visible, input[id*='issuedBy']:visible",
-            issued_by,
-        )
-        self.page.wait_for_timeout(500)
 
-        for _ in range(4):
-            self._click_continue_js_and_mouse()
-            for _w in range(12):
-                self.page.wait_for_timeout(300)
-                self.check_and_handle_error_modal()
-                # Wait until Passport-specific fields (#si14_issuedBy_125 / di14_issue) are gone AND no .loader button is spinning
-                still_on_step9 = bool(
-                    self.page.evaluate(
-                        """() => {
-                            const vis = (el) => el && el.getBoundingClientRect().width > 5 && el.getBoundingClientRect().height > 5;
-                            const iss = document.querySelector("#si14_issuedBy_125, input[id*='issuedBy'], input[name='di14_issue']");
-                            const loader = document.querySelector("button.loader");
-                            return !!(vis(iss) || vis(loader));
-                        }"""
-                    )
+        def _fill_step9_passport(attempt_no: int):
+            if p_series_val and p_series_val.lower() not in ("нет", "-", "не заполнено"):
+                self.type_masked_input(
+                    "#series:visible, input[name*='series']:visible, input[id*='series']:visible",
+                    p_series_val,
                 )
-                if not still_on_step9:
-                    break
-            if self.page.locator("#si14_issuedBy_125:visible, input[id*='issuedBy']:visible, input[name='di14_issue']:visible").count() == 0:
-                break
+            self.type_masked_input(
+                "#number:visible, input[name*='number']:visible, input[id*='number']:visible",
+                p_number_val,
+            )
+            self.fill_date_input_smart(
+                primary_selector="input[name='di14_issue']:visible, input#di14_issue:visible, input[id*='issue']:visible, lib-date-picker input:visible",
+                label_keywords=["дата выдачи", "выдачи"],
+                value=pass_date,
+            )
+            self.type_masked_input(
+                "#si14_issuedBy_125:visible, input[name*='issuedBy']:visible, input[id*='issuedBy']:visible",
+                issued_by,
+            )
+            self.page.wait_for_timeout(400)
+
+        self._verify_and_advance_step(
+            step_name="Step 9 (Паспорт)",
+            fill_fn=_fill_step9_passport,
+            next_expected_selectors="#s15_dict_2_seriaBlank, input[name*='numberBlank'], input[id*='region'], input#dic15, input#dic16, input#si16, input[name='di16_2'], input[name*='inn']",
+            current_gone_selectors="#si14_issuedBy_125:visible, input[id*='issuedBy']:visible, input[name='di14_issue']:visible",
+            max_repair_attempts=3,
+            transition_timeout_sec=15,
+        )
 
         # Step 10: Wait for and handle optional INN (Step 9b), Permit/Patent Region (Step 10a), and Patent/RNR Details (Step 10)
         # For EAES ('NO_DOC'), Gosuslugi skips Step 10 and goes directly to Step 11 (contract details).
@@ -3352,123 +3550,64 @@ class GosuslugiDismissalBot:
                 )
                 patent_series_inputs = self.page.locator("#series:visible, input[name*='series']:visible, input[id*='series']:visible").first
                 patent_series_inputs.wait_for(state="visible", timeout=max_wait_sec * 1000)
-                self.type_masked_input(
-                    "#series:visible, input[name*='series']:visible, input[id*='series']:visible",
-                    patent_series_str,
-                )
-                self.type_masked_input(
-                    "#number:visible, input[name*='number']:visible, input[id*='number']:visible",
-                    str(row.get("Номер", "")).strip(),
-                )
 
+                patent_number_val = str(row.get("Номер", "")).strip()
                 blank_series_val = self.sanitize_cyrillic_field(str(row.get("СерийныйНомер1", "")).strip()).replace(" ", "")
-                if blank_series_val:
-                    self.type_masked_input(
-                        "#s15_dict_2_seriaBlank:visible, #dic15_seriaBlank:visible, input[name*='seriaBlank']:visible, input[id*='seriaBlank']:visible, input[placeholder*='Серия бланка']:visible",
-                        blank_series_val,
-                    )
-                    try:
-                        lookup_item = self.page.locator("#lookup-list-wrap .lookup-item:visible, lib-lookup .lookup-item:visible").first
-                        if lookup_item.count() > 0 and lookup_item.is_visible():
-                            lookup_item.click(timeout=1500)
-                            self.page.wait_for_timeout(200)
-                    except Exception:
-                        pass
-
                 blank_num_val = str(row.get("СерийныйНомер2", "")).strip()
                 # Strip duplicate blank series prefix if present in Excel (e.g. 'ВВ 1294231' or 'ПР 6329333' -> '1294231')
                 if blank_series_val and blank_num_val.upper().startswith(blank_series_val.upper()):
                     blank_num_val = blank_num_val[len(blank_series_val):].strip()
-                if blank_num_val:
-                    self.type_masked_input(
-                        "input[name='s15_dict_2_numberBlank']:visible, input[name='s15_numberBlank']:visible, input[name*='numberBlank']:visible, input[id*='numberBlank']:visible, input[placeholder*='Номер бланка']:visible",
-                        blank_num_val,
-                    )
-
-                # Optional permit issue & expiry dates (for RNR / Patent if present on screen)
                 patent_issue_date = str(row.get("ДатаВыдачиВКС", "")).strip()
-                if patent_issue_date and self.page.locator("input[name*='di15']:visible, lib-date-picker input:visible").count() > 0:
-                    self.fill_date_input_smart(
-                        primary_selector="input[name*='di15']:visible, input[id*='di15']:visible, lib-date-picker input:visible",
-                        label_keywords=["дата выдачи", "выдачи"],
-                        value=patent_issue_date,
-                    )
                 patent_expiry_date = str(row.get("ДатаОкончанияВКС", "")).strip()
-                if patent_expiry_date and self.page.locator("lib-date-picker input:visible").count() >= 2:
-                    self.fill_date_input_smart(
-                        primary_selector="input[name*='end']:visible, input[id*='end']:visible, lib-date-picker input:visible",
-                        label_keywords=["действует до", "окончания", "срок действия"],
-                        value=patent_expiry_date,
-                    )
 
-                self.page.wait_for_timeout(500)
-                advanced_from_step10 = False
-                for _ in range(5):
-                    # Verify 'Продолжить' is enabled before clicking (never march into Step 11 if Step 10 is incomplete!)
-                    btn_disabled_step10 = bool(
-                        self.page.evaluate(
-                            """() => {
-                                const btns = Array.from(document.querySelectorAll("button")).filter(
-                                    b => (b.innerText || "").includes("Продолжить") && b.getBoundingClientRect().width > 10
-                                );
-                                if (!btns.length) return false;
-                                const b = btns[btns.length - 1];
-                                const wrap = b.closest("lib-button, epgu-cf-ui-button");
-                                const st = window.getComputedStyle(b);
-                                return !!(
-                                    b.disabled ||
-                                    b.getAttribute("disabled") !== null ||
-                                    (b.className || "").includes("disabled") ||
-                                    st.pointerEvents === "none" ||
-                                    (wrap && ((wrap.className || "").includes("disabled") || wrap.getAttribute("disabled") !== null))
-                                );
-                            }"""
-                        )
+                def _fill_step10_permit(attempt_no: int):
+                    self.type_masked_input(
+                        "#series:visible, input[name*='series']:visible, input[id*='series']:visible",
+                        patent_series_str,
                     )
-                    if btn_disabled_step10:
-                        err_step10 = (
-                            f"Ошибка [Шаг 10: {doc_type}]: Кнопка «Продолжить» неактивна — "
-                            f"проверьте серию/номер патента и серию/номер бланка. Переход к Шагу 11 остановлен."
-                        )
-                        logger.error(err_step10)
-                        raise RuntimeError(err_step10)
-
-                    self._click_continue_js_and_mouse()
-                    for _w in range(15):
-                        self.page.wait_for_timeout(300)
-                        self.check_and_handle_error_modal()
-                        reached_step11 = bool(
-                            self.page.evaluate(
-                                """() => {
-                                    const vis = (el) => el && el.getBoundingClientRect().width > 5 && el.getBoundingClientRect().height > 5;
-                                    if (vis(document.querySelector("button.loader"))) return false;
-                                    if (vis(document.querySelector("#s15_dict_2_seriaBlank, input[name*='numberBlank']"))) return false;
-                                    const step11El = document.querySelector("input#dic16, input#si16, input[name='di16_2'], input[name='ri16_type']");
-                                    if (vis(step11El)) return true;
-                                    const h1 = Array.from(document.querySelectorAll("h1, h2, h3")).find(
-                                        h => vis(h) && ((h.innerText || "").toLowerCase().includes("расторжении договора") || (h.innerText || "").toLowerCase().includes("заключении договора"))
-                                    );
-                                    return !!h1;
-                                }"""
-                            )
-                        )
-                        if reached_step11:
-                            advanced_from_step10 = True
-                            break
-                    if advanced_from_step10:
-                        break
-                    if self.page.locator("#s15_dict_2_seriaBlank:visible, input[name*='numberBlank']:visible").count() == 0:
-                        if self.page.locator("input#dic16:visible, input#si16:visible, input[name='di16_2']:visible, input[name='ri16_type']:visible, h1:has-text('договора'):visible").count() > 0:
-                            advanced_from_step10 = True
-                            break
-
-                if not advanced_from_step10 and self.page.locator("#s15_dict_2_seriaBlank:visible, input[name*='numberBlank']:visible, h1:has-text('данные патента'):visible, h1:has-text('разрешения на работу'):visible").count() > 0:
-                    err_stuck10 = (
-                        f"Ошибка [Шаг 10: {doc_type}]: Форма осталась на экране данных патента/РНР после нажатия «Продолжить» — "
-                        f"переход к Шагу 11 (Должность/Дата) отменён."
+                    self.type_masked_input(
+                        "#number:visible, input[name*='number']:visible, input[id*='number']:visible",
+                        patent_number_val,
                     )
-                    logger.error(err_stuck10)
-                    raise RuntimeError(err_stuck10)
+                    if blank_series_val:
+                        self.type_masked_input(
+                            "#s15_dict_2_seriaBlank:visible, #dic15_seriaBlank:visible, input[name*='seriaBlank']:visible, input[id*='seriaBlank']:visible, input[placeholder*='Серия бланка']:visible",
+                            blank_series_val,
+                        )
+                        try:
+                            lookup_item = self.page.locator("#lookup-list-wrap .lookup-item:visible, lib-lookup .lookup-item:visible").first
+                            if lookup_item.count() > 0 and lookup_item.is_visible():
+                                lookup_item.click(timeout=1500)
+                                self.page.wait_for_timeout(200)
+                        except Exception:
+                            pass
+                    if blank_num_val:
+                        self.type_masked_input(
+                            "input[name='s15_dict_2_numberBlank']:visible, input[name='s15_numberBlank']:visible, input[name*='numberBlank']:visible, input[id*='numberBlank']:visible, input[placeholder*='Номер бланка']:visible",
+                            blank_num_val,
+                        )
+                    if patent_issue_date and self.page.locator("input[name*='di15']:visible, lib-date-picker input:visible").count() > 0:
+                        self.fill_date_input_smart(
+                            primary_selector="input[name*='di15']:visible, input[id*='di15']:visible, lib-date-picker input:visible",
+                            label_keywords=["дата выдачи", "выдачи"],
+                            value=patent_issue_date,
+                        )
+                    if patent_expiry_date and self.page.locator("lib-date-picker input:visible").count() >= 2:
+                        self.fill_date_input_smart(
+                            primary_selector="input[name*='end']:visible, input[id*='end']:visible, lib-date-picker input:visible",
+                            label_keywords=["действует до", "окончания", "срок действия"],
+                            value=patent_expiry_date,
+                        )
+                    self.page.wait_for_timeout(400)
+
+                self._verify_and_advance_step(
+                    step_name=f"Step 10 ({doc_type})",
+                    fill_fn=_fill_step10_permit,
+                    next_expected_selectors="input#dic16, input#si16, input[name='di16_2'], input[name='ri16_type'], h1:has-text('договора')",
+                    current_gone_selectors="#s15_dict_2_seriaBlank:visible, input[name*='numberBlank']:visible, input[id*='seriaBlank']:visible",
+                    max_repair_attempts=3,
+                    transition_timeout_sec=15,
+                )
 
         # Step 11: Contract Details ('Укажите сведения о заключении договора' OR 'Укажите информацию о расторжении договора')
         raw_dismiss_date = str(row.get("ДатаУволь", "")).strip()
@@ -3868,14 +4007,23 @@ class GosuslugiDismissalBot:
                 self.page.evaluate(
                     """() => Array.from(document.querySelectorAll('h1, h2, h3')).some(h => {
                         const r = h.getBoundingClientRect();
-                        return r.width > 5 && (h.innerText || '').toLowerCase().includes('информацию о договоре');
+                        const low = (h.innerText || '').toLowerCase();
+                        return r.width > 5 && (
+                            low.includes('информацию о договоре') ||
+                            low.includes('сведения о заключении договора') ||
+                            low.includes('расторжении договора')
+                        );
                     })"""
                 )
             )
         except Exception:
             pass
         if still_on_contract:
-            raise RuntimeError("Step 11: Кнопка «Продолжить» осталась неактивной на экране «Укажите информацию о договоре»")
+            step11_errs = self._collect_step_validation_errors()
+            err_detail = f" ({'; '.join(step11_errs)})" if step11_errs else ""
+            raise RuntimeError(
+                f"Step 11: Кнопка «Продолжить» осталась неактивной на экране договора{err_detail}"
+            )
 
         # Steps 12 -> 13 -> 14 -> 15: MVD Destination Division:
         # Respect explicit per-row 'ПодразделениеМВД' strictly: empty string = Auto MVD by work address (NO 'Изменить');
