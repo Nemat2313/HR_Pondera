@@ -28,7 +28,12 @@ export default function ExcelUploadModal({ isOpen, onClose, onUploadSuccess }: E
   const [progressPercent, setProgressPercent] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
+  const [confirmNotZup, setConfirmNotZup] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const isSuspiciousZupFile = Boolean(
+    file && /(zup|зуп|resmi|официал|1c|1с|список\s*сотрудников)/i.test(file.name)
+  );
 
   // eBA Auto-Sync state
   const [ebaUsername, setEbaUsername] = useState('');
@@ -184,6 +189,7 @@ export default function ExcelUploadModal({ isOpen, onClose, onUploadSuccess }: E
     const validExts = ['.xlsx', '.xls', '.csv', '.txt', '.tsv', '.zip'];
     if (validExts.some((ext) => lowerName.endsWith(ext))) {
       setFile(selectedFile);
+      setConfirmNotZup(false);
       setIsError(false);
       setStatusMessage(null);
       const detected = extractDateFromFileName(selectedFile.name);
@@ -343,12 +349,14 @@ export default function ExcelUploadModal({ isOpen, onClose, onUploadSuccess }: E
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                {lang === 'ru' ? 'Загрузка данных (Excel / TXT / CSV)' : 'Veri Yükleme (Excel / TXT / CSV)'}
+                {lang === 'ru'
+                  ? 'Загрузка данных eBA из Excel / TXT / CSV'
+                  : 'eBA Verileri Excel ile Yükle (Excel / TXT / CSV)'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {lang === 'ru'
-                  ? 'Поддерживаются файлы Excel, Текст из eBA (.txt), CSV и ZIP'
-                  : 'Excel, eBA Metin dökümü (.txt), CSV ve ZIP dosyaları desteklenir'}
+                  ? 'Только база eBA (Real) — поддерживаются .xlsx, .txt, .csv и .zip'
+                  : 'Sadece eBA (Real) personel listesi içindir — .xlsx, .txt, .csv ve .zip desteklenir'}
               </p>
             </div>
           </div>
@@ -545,6 +553,48 @@ export default function ExcelUploadModal({ isOpen, onClose, onUploadSuccess }: E
             onChange={handleFileChange}
             className="hidden"
           />
+
+          {/* Clear Warning: ONLY eBA Excel, NOT 1C ZUP */}
+          <div className="p-3 bg-rose-50/90 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 rounded-xl text-[11px] text-rose-900 dark:text-rose-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <span>
+              {lang === 'ru'
+                ? 'Внимание: Сюда загружается ТОЛЬКО реальная база сотрудников eBA. НЕ загружайте сюда официальный список 1С ЗУП (1С ЗУП загружается на странице «Сверка 1С ЗУП ↔ eBA»).'
+                : 'Önemli Uyarı: Buraya SADECE eBA (Real) personel listesi yüklenir! 1C ZUP resmi listesini buraya yüklemeyin (1C ZUP listesi "Resmi & Real Karşılaştırma" sayfasından yüklenir).'}
+            </span>
+          </div>
+
+          {/* Suspicious 1C ZUP Filename Guard */}
+          {isSuspiciousZupFile && (
+            <div className="p-3.5 bg-rose-100/90 dark:bg-rose-950/80 border-2 border-rose-400 dark:border-rose-600 rounded-xl text-xs text-rose-950 dark:text-rose-100 space-y-2">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span>
+                  {lang === 'ru'
+                    ? 'Похоже, вы выбрали файл 1С ЗУП (официальный список)!'
+                    : 'Seçilen dosya 1C ZUP (Resmi Liste) dosyasına benziyor!'}
+                </span>
+              </div>
+              <p className="text-[11px] leading-snug">
+                {lang === 'ru'
+                  ? 'Загрузка файла 1С ЗУП сюда перезапишет базу eBA. Если это список 1С ЗУП, отмените и загрузите его на странице «Сверка 1С ЗУП ↔ eBA».'
+                  : '1C ZUP dosyasını buraya yüklerseniz eBA veritabanı bozulur. 1C ZUP yüklemek için lütfen "Resmi & Real Karşılaştırma" sayfasını kullanın.'}
+              </p>
+              <label className="inline-flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmNotZup}
+                  onChange={(e) => setConfirmNotZup(e.target.checked)}
+                  className="rounded border-rose-400"
+                />
+                <span>
+                  {lang === 'ru'
+                    ? 'Подтверждаю, что это файл eBA (не 1С ЗУП)'
+                    : 'Bu dosyanın 1C ZUP değil, eBA personel listesi olduğunu onaylıyorum'}
+                </span>
+              </label>
+            </div>
+          )}
 
           {/* Dropzone */}
           <div
@@ -787,7 +837,7 @@ export default function ExcelUploadModal({ isOpen, onClose, onUploadSuccess }: E
 
           <button
             onClick={handleUpload}
-            disabled={!file || uploading}
+            disabled={!file || uploading || (isSuspiciousZupFile && !confirmNotZup)}
             className="flex items-center gap-2 px-5 py-2 text-xs font-semibold border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 hover:bg-emerald-200/80 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-950 dark:text-emerald-100 rounded-xl shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
           >
             {uploading ? (

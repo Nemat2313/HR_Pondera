@@ -65,11 +65,13 @@ export default function Topbar({
   const { lang, setLang, t } = useLanguage();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [showEbaMenu, setShowEbaMenu] = useState(false);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [alertsCount, setAlertsCount] = useState(0);
 
   const notificationRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const ebaMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (user?.role === 'idari_isler') return;
@@ -102,6 +104,9 @@ export default function Topbar({
       }
       if (profileRef.current && !profileRef.current.contains(event.target as Node)) {
         setShowProfileMenu(false);
+      }
+      if (ebaMenuRef.current && !ebaMenuRef.current.contains(event.target as Node)) {
+        setShowEbaMenu(false);
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
@@ -270,28 +275,86 @@ export default function Topbar({
           </div>
         )}
 
-        {/* Data Freshness Badges (eBA + 1C ZUP Date & Time) */}
+        {/* Data Freshness Badges (eBA Clickable Popover + 1C ZUP Date & Time) */}
         {user?.role !== 'idari_isler' && (
           <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-            <div
-              className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-300 rounded-xl leading-tight"
-              title={`eBA Real Liste Güncelleme: ${dataFreshness || '—'}${dataFreshnessTime ? ` ${dataFreshnessTime} (MSK)` : ''}`}
-            >
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-              </span>
-              <div className="flex flex-col items-start">
-                <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-950 dark:text-emerald-200">
-                  <span>eBA:</span>
-                  <span>{dataFreshness || '03.10.2026'}</span>
+            <div className="relative" ref={ebaMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowEbaMenu((prev) => !prev)}
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100/90 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 border border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-400 text-emerald-900 dark:text-emerald-300 rounded-xl leading-tight transition-colors cursor-pointer"
+                title={`eBA Real Liste Güncelleme: ${dataFreshness || '—'}${dataFreshnessTime ? ` ${dataFreshnessTime} (MSK)` : ''} — Tıklayarak eBA Excel yükleyin`}
+              >
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+                <div className="flex flex-col items-start">
+                  <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-950 dark:text-emerald-200">
+                    <span>eBA:</span>
+                    <span>{dataFreshness || '03.10.2026'}</span>
+                  </div>
+                  {dataFreshnessTime && (
+                    <span className="text-[9.5px] font-medium text-emerald-700/90 dark:text-emerald-400/90">
+                      🕒 {dataFreshnessTime}
+                    </span>
+                  )}
                 </div>
-                {dataFreshnessTime && (
-                  <span className="text-[9.5px] font-medium text-emerald-700/90 dark:text-emerald-400/90">
-                    🕒 {dataFreshnessTime}
-                  </span>
-                )}
-              </div>
+                <ChevronDown className="w-3 h-3 text-emerald-700 dark:text-emerald-400 shrink-0 ml-0.5" />
+              </button>
+
+              {showEbaMenu && (
+                <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-[#1E293B] rounded-2xl shadow-2xl border border-emerald-200/80 dark:border-slate-700 overflow-hidden z-50">
+                  <div className="px-4 py-3 bg-emerald-50/80 dark:bg-emerald-950/50 border-b border-emerald-100 dark:border-slate-700 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                      <div>
+                        <div className="text-xs font-bold text-emerald-950 dark:text-emerald-100">
+                          {lang === 'ru' ? 'eBA Real — База персонала' : 'eBA Real — Personel Veritabanı'}
+                        </div>
+                        <div className="text-[10.5px] text-emerald-700 dark:text-emerald-400">
+                          {lang === 'ru' ? 'Обновлено:' : 'Son Güncelleme:'} {dataFreshness || '—'}
+                          {dataFreshnessTime ? ` • ${dataFreshnessTime} (MSK)` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowEbaMenu(false)}
+                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEbaMenu(false);
+                        onOpenUpload();
+                      }}
+                      className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                    >
+                      <UploadCloud className="w-4 h-4" />
+                      <span>
+                        {lang === 'ru'
+                          ? 'Загрузить данные eBA из Excel'
+                          : 'eBA Verileri Excel ile Yükle'}
+                      </span>
+                    </button>
+
+                    <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2 leading-snug">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        {lang === 'ru'
+                          ? 'Только для выгрузки eBA (Real). Официальный список 1С ЗУП загружается в разделе «Сверка 1С ЗУП ↔ eBA».'
+                          : 'Sadece eBA (Real) personel listesi içindir. 1C ZUP resmi listesini buraya yüklemeyin (Resmi & Real Karşılaştırma sayfasından yüklenir).'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {zupFreshness && (
@@ -314,18 +377,6 @@ export default function Topbar({
               </div>
             )}
           </div>
-        )}
-
-        {/* Excel Upload Button (hidden only for idari_isler role; viewer sees permission modal on click) */}
-        {user?.role !== 'idari_isler' && (
-          <button
-            onClick={onOpenUpload}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 hover:bg-emerald-200/80 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-950 dark:text-emerald-100 rounded-xl text-xs font-semibold shadow-2xs transition-colors shrink-0 cursor-pointer"
-            title={t('btn_upload_excel')}
-          >
-            <UploadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
-            <span className="hidden md:inline">{t('btn_upload_excel')}</span>
-          </button>
         )}
 
         {/* Notifications Popover */}

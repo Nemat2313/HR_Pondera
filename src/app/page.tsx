@@ -159,8 +159,8 @@ const ExcelUploadModal = dynamicWithRetry(
 
 export default function Home() {
   const { user, loading: authLoading, showPermissionDenied } = useAuth();
-  const [activeTab, setActiveTab] = useState('home');
-  const [collapsed, setCollapsed] = useState(true);
+  const [activeTab, setActiveTab] = useState('overview');
+  const [collapsed, setCollapsed] = useState(false);
   const wasOrgChartRef = useRef(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [includeExits, setIncludeExits] = useState(false);
@@ -283,8 +283,8 @@ export default function Home() {
         wasLoggedOutRef.current ||
         (prevUserIdRef.current !== null && prevUserIdRef.current !== user.id);
       if (isFreshLogin) {
-        setActiveTab('home');
-        setCollapsed(true);
+        setActiveTab('overview');
+        setCollapsed(false);
         try {
           sessionStorage.removeItem('pondera_active_tab');
         } catch {
@@ -296,8 +296,8 @@ export default function Home() {
     } else {
       wasLoggedOutRef.current = true;
       prevUserIdRef.current = null;
-      setActiveTab('home');
-      setCollapsed(true);
+      setActiveTab('overview');
+      setCollapsed(false);
       try {
         sessionStorage.removeItem('pondera_active_tab');
       } catch {
@@ -524,6 +524,17 @@ export default function Home() {
             stats={stats}
             onNavigate={handleHomeNavigate}
             onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onOpenEbaUpload={() => {
+              if (user?.role === 'idari_isler') return;
+              if (user?.role === 'viewer') {
+                showPermissionDenied({
+                  actionLabelTr: 'eBA Verileri Excel Yükleme',
+                  actionLabelRu: 'Загрузка Excel данных eBA',
+                });
+                return;
+              }
+              setIsUploadModalOpen(true);
+            }}
           />
         )}
 

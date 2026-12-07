@@ -198,6 +198,11 @@ interface ZupReconciliationResponse {
 type FilterCategory =
   | 'ALL_DIFFS'
   | 'ALL'
+  | 'BOTH_ACTIVE'
+  | 'ALL_REAL_ACTIVE'
+  | 'ALL_ZUP_ACTIVE'
+  | 'ONLY_REAL_ACTIVE'
+  | 'ONLY_ZUP_ACTIVE'
   | 'ZUP_ACTIVE_REAL_EXIT'
   | 'SITE_TRANSFER_PERMIT_CHECK'
   | 'REAL_ACTIVE_NO_ZUP_MAIN'
@@ -210,6 +215,21 @@ type FilterCategory =
   | 'SICIL_FORMAT'
   | 'DOB_KIRIL_DIFF'
   | 'FULL_MATCH';
+
+function isRecordRealActive(r: AuditRecord): boolean {
+  return r.eba_status === 'Mevcut' || r.eba_status === 'Mevcut (Aktif)';
+}
+
+function isRecordZupActive(r: AuditRecord): boolean {
+  return Boolean(r.zup_status && r.zup_status.includes('Aktif'));
+}
+
+function normalizeRoleText(val?: string): string {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
 
 export default function OfficialVsRealView() {
   const { lang } = useLanguage();
@@ -234,8 +254,24 @@ export default function OfficialVsRealView() {
   const [page, setPage] = useState<number>(1);
   const [showExplanation, setShowExplanation] = useState<boolean>(false);
   const [showOutdatedModal, setShowOutdatedModal] = useState<boolean>(false);
+  const [showExportMenu, setShowExportMenu] = useState<boolean>(false);
+  const [roleViewMode, setRoleViewMode] = useState<'summary' | 'people'>('summary');
+  const [roleSearch, setRoleSearch] = useState<string>('');
+  const [roleOnlyDiff, setRoleOnlyDiff] = useState<boolean>(false);
+  const [rolePage, setRolePage] = useState<number>(1);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const pageSize = 25;
   const tableSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, []);
 
   const scrollToTable = () => {
     setTimeout(() => {
@@ -377,6 +413,21 @@ export default function OfficialVsRealView() {
         case 'ALL_DIFFS':
           if (r.category === 'FULL_MATCH') return false;
           break;
+        case 'BOTH_ACTIVE':
+          if (!(isRecordRealActive(r) && isRecordZupActive(r))) return false;
+          break;
+        case 'ALL_REAL_ACTIVE':
+          if (!isRecordRealActive(r)) return false;
+          break;
+        case 'ALL_ZUP_ACTIVE':
+          if (!isRecordZupActive(r)) return false;
+          break;
+        case 'ONLY_REAL_ACTIVE':
+          if (!(isRecordRealActive(r) && !isRecordZupActive(r))) return false;
+          break;
+        case 'ONLY_ZUP_ACTIVE':
+          if (!(!isRecordRealActive(r) && isRecordZupActive(r))) return false;
+          break;
         case 'ZUP_ACTIVE_REAL_EXIT':
           if (r.category !== 'ZUP_ACTIVE_REAL_EXIT') return false;
           break;
@@ -441,6 +492,294 @@ export default function OfficialVsRealView() {
     const start = (page - 1) * pageSize;
     return filteredRecords.slice(start, start + pageSize);
   }, [filteredRecords, page]);
+
+  // Exact mutually exclusive reconciliation pool counts computed directly from data.records
+  // so every chart bar, total, and table filter count matches 100%
+  const poolStats = useMemo(() => {
+    const recs = data?.records || [];
+    let bothActive = 0;
+    let onlyReal = 0;
+    let onlyZupExited = 0;
+    let onlyZupNoEba = 0;
+
+    for (const r of recs) {
+      const inReal = isRecordRealActive(r);
+      const inZup = isRecordZupActive(r);
+      if (inReal && inZup) {
+        bothActive++;
+      } else if (inReal && !inZup) {
+        onlyReal++;
+      } else if (!inReal && inZup) {
+        if (r.category === 'ZUP_ONLY_NO_EBA') {
+          onlyZupNoEba++;
+        } else {
+          onlyZupExited++;
+        }
+      }
+    }
+
+    const onlyZup = onlyZupExited + onlyZupNoEba;
+    const realActiveTotal = bothActive + onlyReal;
+    const zupActiveTotal = bothActive + onlyZup;
+    const uniqueGrandTotal = bothActive + onlyReal + onlyZup;
+    const bothPctOfTotal = uniqueGrandTotal > 0 ? Math.round((bothActive / uniqueGrandTotal) * 1000) / 10 : 0;
+    const onlyRealPctOfTotal = uniqueGrandTotal > 0 ? Math.round((onlyReal / uniqueGrandTotal) * 1000) / 10 : 0;
+    const onlyZupPctOfTotal = uniqueGrandTotal > 0 ? Math.round((onlyZup / uniqueGrandTotal) * 1000) / 10 : 0;
+    const officialCoveragePct = realActiveTotal > 0 ? Math.round((bothActive / realActiveTotal) * 1000) / 10 : 0;
+
+    return {
+      bothActive,
+      onlyReal,
+      onlyZup,
+      onlyZupExited,
+      onlyZupNoEba,
+      realActiveTotal,
+      zupActiveTotal,
+      uniqueGrandTotal,
+      bothPctOfTotal,
+      onlyRealPctOfTotal,
+      onlyZupPctOfTotal,
+      officialCoveragePct,
+    };
+  }, [data?.records]);
+
+  // Powerise-style Resmi (1C ZUP) vs Real (eBA) Role / Position Comparison
+  const roleComparison = useMemo(() => {
+    const recs = (data?.records || []).filter((r) => isRecordRealActive(r) && isRecordZupActive(r));
+    const q = roleSearch.trim().toLowerCase();
+
+    const uniqueRealRoles = new Set<string>();
+    const uniqueOfficialRoles = new Set<string>();
+    let sameCount = 0;
+    let diffCount = 0;
+    let missingOfficialCount = 0;
+
+    const pairMap = new Map<
+      string,
+      {
+        key: string;
+        realRole: string;
+        officialRole: string;
+        count: number;
+        isSame: boolean;
+        isMissingOfficial: boolean;
+        regions: Set<string>;
+      }
+    >();
+
+    const personRows: Array<{
+      record: AuditRecord;
+      realRole: string;
+      officialRole: string;
+      isSame: boolean;
+      isMissingOfficial: boolean;
+    }> = [];
+
+    for (const r of recs) {
+      if (selectedRegion !== 'ALL' && r.region !== selectedRegion) continue;
+      if (selectedProject !== 'ALL' && r.proje_adi !== selectedProject) continue;
+
+      const realRole = String(r.gorev || '—').trim() || '—';
+      const officialRole = String(r.zup_position || '—').trim() || '—';
+      const normReal = normalizeRoleText(realRole);
+      const normOff = normalizeRoleText(officialRole);
+      const isMissingOfficial = !normOff || normOff === '—' || normOff === '-';
+      const isSame = !isMissingOfficial && normReal === normOff;
+
+      if (normReal && normReal !== '—') uniqueRealRoles.add(normReal);
+      if (!isMissingOfficial) uniqueOfficialRoles.add(normOff);
+
+      if (isMissingOfficial) missingOfficialCount++;
+      else if (isSame) sameCount++;
+      else diffCount++;
+
+      if (roleOnlyDiff && isSame) continue;
+
+      if (q) {
+        const hay = `${realRole} ${officialRole} ${r.name} ${r.kiril_name} ${r.sicil_no} ${r.zup_tabel_no} ${r.region} ${r.proje_adi}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+
+      personRows.push({
+        record: r,
+        realRole,
+        officialRole,
+        isSame,
+        isMissingOfficial,
+      });
+
+      const pKey = `${normReal}|||${normOff}`;
+      const existing = pairMap.get(pKey);
+      if (existing) {
+        existing.count++;
+        if (r.region) existing.regions.add(r.region);
+      } else {
+        pairMap.set(pKey, {
+          key: pKey,
+          realRole,
+          officialRole,
+          count: 1,
+          isSame,
+          isMissingOfficial,
+          regions: new Set(r.region ? [r.region] : []),
+        });
+      }
+    }
+
+    const pairs = Array.from(pairMap.values())
+      .map((p) => ({
+        ...p,
+        regionList: Array.from(p.regions).slice(0, 3).join(', '),
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      totalBoth: sameCount + diffCount + missingOfficialCount,
+      sameCount,
+      diffCount,
+      missingOfficialCount,
+      uniqueRealRoleCount: uniqueRealRoles.size,
+      uniqueOfficialRoleCount: uniqueOfficialRoles.size,
+      pairs,
+      personRows,
+    };
+  }, [data?.records, selectedRegion, selectedProject, roleSearch, roleOnlyDiff]);
+
+  useEffect(() => {
+    setRolePage(1);
+  }, [roleSearch, roleOnlyDiff, roleViewMode, selectedRegion, selectedProject]);
+
+  const rolePageSize = 15;
+  const roleTotalPages = Math.max(
+    1,
+    Math.ceil(
+      (roleViewMode === 'summary' ? roleComparison.pairs.length : roleComparison.personRows.length) /
+        rolePageSize
+    )
+  );
+  const paginatedRolePairs = useMemo(() => {
+    const start = (rolePage - 1) * rolePageSize;
+    return roleComparison.pairs.slice(start, start + rolePageSize);
+  }, [roleComparison.pairs, rolePage]);
+  const paginatedRolePeople = useMemo(() => {
+    const start = (rolePage - 1) * rolePageSize;
+    return roleComparison.personRows.slice(start, start + rolePageSize);
+  }, [roleComparison.personRows, rolePage]);
+
+  // Helper: Build rows for Active Real (eBA) List with last column noting 1C ZUP (Resmi) status
+  const buildActiveRealRows = (records: AuditRecord[]) =>
+    records
+      .filter((r) => isRecordRealActive(r))
+      .map((r) => {
+        const inZup = isRecordZupActive(r);
+        let otherSideStatus = '';
+        if (inZup) {
+          otherSideStatus =
+            r.category === 'FULL_MATCH'
+              ? 'Resmide (1C ZUP) Aktif — Tam Eşleşme'
+              : `Resmide (1C ZUP) Aktif${r.zup_work_state && r.zup_work_state !== 'Работа' ? ` (${r.zup_work_state})` : ''}`;
+        } else {
+          otherSideStatus = "1C ZUP'ta Yok (Resmi Kayıt Eksik)";
+        }
+
+        return {
+          'eBA Sicil No': r.sicil_no,
+          '1C ZUP Tabel No': r.zup_tabel_no || '—',
+          'Ad Soyad': r.name,
+          'Kiril İsim': r.kiril_name || '—',
+          Uyruk: r.uyruk,
+          Bölge: r.region,
+          Proje: r.proje_adi,
+          Firma: r.firma,
+          'Real Görevi (eBA)': r.gorev || '—',
+          'Resmi Görevi (1C ZUP)': r.zup_position || '—',
+          'eBA İzin Statüsü': r.eba_permit,
+          'eBA İşe Giriş': r.eba_hire_date,
+          Pasaport: r.eba_passport,
+          İNN: r.eba_inn,
+          'eBA Durum': r.eba_status,
+          '1C ZUP (Resmi) Durumu': otherSideStatus,
+        };
+      });
+
+  // Helper: Build rows for Active Official (1C ZUP) List with last column noting eBA (Real) status
+  const buildActiveOfficialRows = (records: AuditRecord[]) =>
+    records
+      .filter((r) => isRecordZupActive(r))
+      .map((r) => {
+        const inReal = isRecordRealActive(r);
+        let otherSideStatus = '';
+        if (inReal) {
+          otherSideStatus = 'Realde (eBA) Aktif';
+        } else if (r.category === 'ZUP_ONLY_NO_EBA') {
+          otherSideStatus = "eBA'da Kaydı Yok";
+        } else {
+          otherSideStatus = `eBA'da Çıkışlı${r.eba_exit_date && r.eba_exit_date !== '—' ? ` (${r.eba_exit_date})` : ''}`;
+        }
+
+        return {
+          '1C ZUP Tabel No': r.zup_tabel_no || '—',
+          'eBA Sicil No': r.sicil_no || '—',
+          'Ad Soyad': r.name,
+          'Kiril İsim (1C ZUP)': r.kiril_name || '—',
+          Uyruk: r.uyruk,
+          '1C Resmi Şube (Подразделение)': r.zup_department_tr || r.zup_department || '—',
+          'Bölge (eBA)': r.region,
+          'Proje (eBA)': r.proje_adi,
+          'Resmi Görevi (1C ZUP)': r.zup_position || '—',
+          'Real Görevi (eBA)': r.gorev || '—',
+          '1C ZUP Statü': r.zup_tax_status || r.zup_permit,
+          '1C ZUP İşe Giriş': r.zup_hire_date,
+          'Pasaport (ZUP)': r.zup_passport,
+          'İNN (ZUP)': r.zup_inn,
+          '1C ZUP Durum': r.zup_status,
+          'eBA (Real) Durumu': otherSideStatus,
+        };
+      });
+
+  const handleExportActiveRealExcel = () => {
+    if (!data) return;
+    const wb = XLSX.utils.book_new();
+    const rows = buildActiveRealRows(data.records);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Genel_Aktif_Real_eBA');
+    XLSX.writeFile(wb, `Pondera_Genel_Aktif_Real_eBA_Liste_${data.metadata.ebaDate}.xlsx`);
+    setShowExportMenu(false);
+  };
+
+  const handleExportActiveOfficialExcel = () => {
+    if (!data) return;
+    const wb = XLSX.utils.book_new();
+    const rows = buildActiveOfficialRows(data.records);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Genel_Aktif_Resmi_1CZUP');
+    XLSX.writeFile(wb, `Pondera_Genel_Aktif_Resmi_1CZUP_Liste_${data.metadata.zupDate}.xlsx`);
+    setShowExportMenu(false);
+  };
+
+  const handleExportRoleComparisonExcel = () => {
+    if (!data) return;
+    const wb = XLSX.utils.book_new();
+    const summarySheet = roleComparison.pairs.map((p) => ({
+      'Real Görev (eBA)': p.realRole,
+      'Resmi Görev (1C ZUP Должность)': p.officialRole,
+      'Personel Sayısı': p.count,
+      Durum: p.isMissingOfficial ? '1C ZUP Görev Boş' : p.isSame ? 'Birebir Aynı' : 'Farklı Ünvan',
+      Bölgeler: p.regionList || '—',
+    }));
+    const peopleSheet = roleComparison.personRows.map(({ record: r, realRole, officialRole, isSame, isMissingOfficial }) => ({
+      'eBA Sicil No': r.sicil_no,
+      '1C ZUP Tabel No': r.zup_tabel_no,
+      'Ad Soyad': r.name,
+      'Kiril İsim': r.kiril_name,
+      Bölge: r.region,
+      Proje: r.proje_adi,
+      'Real Görev (eBA)': realRole,
+      'Resmi Görev (1C ZUP Должность)': officialRole,
+      Durum: isMissingOfficial ? '1C ZUP Görev Boş' : isSame ? 'Birebir Aynı' : 'Farklı Ünvan',
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheet), 'Gorev_Ozet_Karsilastirma');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(peopleSheet), 'Kisi_Bazli_Gorev_Listesi');
+    XLSX.writeFile(wb, `Pondera_Resmi_vs_Real_Gorev_Karsilastirma_${data.metadata.zupDate}.xlsx`);
+  };
 
   const handleExportExcel = () => {
     if (!data) return;
@@ -645,10 +984,25 @@ export default function OfficialVsRealView() {
       }));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(matchedRows), '6_Eslesmis_Aktif_Kadro');
 
+    // Sheet 7: Genel Aktif Real Liste (eBA) with 1C ZUP status in last column
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(buildActiveRealRows(data.records)),
+      '7_Genel_Aktif_Real_eBA'
+    );
+
+    // Sheet 8: Genel Aktif Resmi Liste (1C ZUP) with eBA Real status in last column
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(buildActiveOfficialRows(data.records)),
+      '8_Genel_Aktif_Resmi_1CZUP'
+    );
+
     XLSX.writeFile(
       wb,
       `Pondera_1C_ZUP_vs_eBA_Real_Karsilastirma_${data.metadata.zupDate}_vs_${data.metadata.ebaDate}.xlsx`
     );
+    setShowExportMenu(false);
   };
 
   if (loading && !data) {
@@ -684,19 +1038,10 @@ export default function OfficialVsRealView() {
         id: 'ZUP_ACTIVE_REAL_EXIT',
         titleTr: "1C ZUP'ta Aktif / Real'de Çıkış",
         titleRu: 'В 1С ЗУП Активен / В eBA Уволен',
-        subTr: 'Transfer hariç gerçek çıkış (Resmi düşülmeli)',
-        subRu: 'Уволен на объекте (кроме перевода)',
-        count: dc.statusExitInReal,
+        subTr: 'Resmi 1C ZUP çıkışı düşülmeli',
+        subRu: 'Уволен на объекте (оформить в ЗУП)',
+        count: poolStats.onlyZupExited,
         tone: 'rose',
-      },
-      {
-        id: 'SITE_TRANSFER_PERMIT_CHECK',
-        titleTr: 'Şirket İçi Şantiye Transferi',
-        titleRu: 'Перевод между объектами',
-        subTr: 'ZUP çıkış gerekmez, izin bölgesi kontrolü',
-        subRu: 'Проверка региона разрешения на работу',
-        count: dc.siteTransferPermitCheck ?? summary.zupTransferPermitCheckCount ?? 0,
-        tone: 'indigo',
       },
       {
         id: 'REAL_ACTIVE_NO_ZUP_MAIN',
@@ -905,14 +1250,112 @@ export default function OfficialVsRealView() {
               <span>{lang === 'ru' ? 'В Telegram' : 'Telegram’a Gönder'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 hover:bg-emerald-200/80 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-950 dark:text-emerald-100 font-semibold text-xs transition-all cursor-pointer shadow-2xs whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
-              <span>{lang === 'ru' ? 'Excel отчет' : 'Rapor İndir (.xlsx)'}</span>
-            </button>
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowExportMenu((prev) => !prev)}
+                className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 hover:bg-emerald-200/80 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-emerald-950 dark:text-emerald-100 font-semibold text-xs transition-all cursor-pointer shadow-2xs whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+                <span>{lang === 'ru' ? 'Скачать Excel (.xlsx)' : 'Excel İndir (.xlsx)'}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+              </button>
+
+              {showExportMenu && (
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden z-50">
+                  <div className="px-3.5 py-2.5 bg-emerald-50/80 dark:bg-emerald-950/50 border-b border-emerald-100 dark:border-slate-700 text-[11px] font-bold text-emerald-900 dark:text-emerald-200">
+                    {lang === 'ru' ? 'Выберите список для выгрузки Excel' : 'İndirilecek Excel Listesini Seçin'}
+                  </div>
+                  <div className="p-2 space-y-1">
+                    <button
+                      type="button"
+                      onClick={handleExportActiveRealExcel}
+                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>{lang === 'ru' ? 'Общий активный список eBA (Real)' : 'Genel Aktif Real Liste (eBA)'}</span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'ru'
+                            ? 'В последнем столбце указан статус в 1С ЗУП'
+                            : 'Son kolonda 1C ZUP (Resmi) durumu not edilir'}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-bold shrink-0">
+                        {poolStats.realActiveTotal.toLocaleString('tr-TR')}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleExportActiveOfficialExcel}
+                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors cursor-pointer flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>{lang === 'ru' ? 'Общий активный список 1С ЗУП (Офиц.)' : 'Genel Aktif Resmi Liste (1C ZUP)'}</span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'ru'
+                            ? 'В последнем столбце указан статус в eBA (Real)'
+                            : 'Son kolonda eBA (Real) durumu not edilir'}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[10.5px] font-bold shrink-0">
+                        {poolStats.zupActiveTotal.toLocaleString('tr-TR')}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExportMenu(false);
+                        handleExportRoleComparisonExcel();
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors cursor-pointer flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>{lang === 'ru' ? 'Сравнение должностей (Офиц. ↔ Реал)' : 'Resmi ↔ Real Görev Karşılaştırması'}</span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'ru'
+                            ? 'Сводка должностей и список по сотрудникам'
+                            : 'Görev özet eşleşmesi ve kişi bazlı liste'}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[10.5px] font-bold shrink-0">
+                        {roleComparison.totalBoth.toLocaleString('tr-TR')}
+                      </span>
+                    </button>
+
+                    <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
+
+                    <button
+                      type="button"
+                      onClick={handleExportExcel}
+                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                          <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span>{lang === 'ru' ? 'Полный отчёт сверки (8 листов)' : 'Tüm Mutabakat Raporu (8 Sayfa)'}</span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'ru'
+                            ? 'Включает оба активных списка и все расхождения'
+                            : 'Genel Aktif Real + Resmi listeler ve tüm farklar dahil'}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1090,8 +1533,12 @@ export default function OfficialVsRealView() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {/* Card 1: Real Active */}
           <div
-            onClick={() => setSelectedFilter('ALL')}
-            className="p-4 rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500 transition-all cursor-pointer shadow-2xs space-y-1.5"
+            onClick={() => {
+              setSelectedPermitKey('ALL');
+              setSelectedFilter('ALL_REAL_ACTIVE');
+              scrollToTable();
+            }}
+            className="p-4 rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-500 transition-all cursor-pointer shadow-2xs space-y-1.5"
           >
             <div className="flex items-start justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="pt-0.5">{lang === 'ru' ? 'РЕАЛЬНЫЙ АКТИВ (eBA)' : 'REAL (eBA) AKTİF KADRO'}</span>
@@ -1106,22 +1553,26 @@ export default function OfficialVsRealView() {
               </div>
             </div>
             <div className="text-2xl text-slate-900 dark:text-white">
-              {summary.realActiveTotal.toLocaleString('tr-TR')}
+              {poolStats.realActiveTotal.toLocaleString('tr-TR')}
               <span className="text-xs text-slate-400 ml-1">{lang === 'ru' ? 'чел.' : 'Kişi'}</span>
             </div>
             <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800/80">
               <span className="text-emerald-600 dark:text-emerald-400">
-                {lang === 'ru' ? 'В ЗУП:' : 'Resmide (ZUP):'} {summary.matchedActiveBoth.toLocaleString('tr-TR')}
+                {lang === 'ru' ? 'В ЗУП:' : 'Resmide (ZUP):'} {poolStats.bothActive.toLocaleString('tr-TR')}
               </span>
               <span className="text-amber-600 dark:text-amber-400">
-                {lang === 'ru' ? 'Нет в ЗУП:' : "ZUP'ta Yok:"} {summary.realActiveNotInZupTotal.toLocaleString('tr-TR')}
+                {lang === 'ru' ? 'Нет в ЗУП:' : "ZUP'ta Yok:"} {poolStats.onlyReal.toLocaleString('tr-TR')}
               </span>
             </div>
           </div>
 
           {/* Card 2: 1C ZUP Official Total */}
           <div
-            onClick={() => setSelectedFilter('ALL')}
+            onClick={() => {
+              setSelectedPermitKey('ALL');
+              setSelectedFilter('ALL_ZUP_ACTIVE');
+              scrollToTable();
+            }}
             className="p-4 rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500 transition-all cursor-pointer shadow-2xs space-y-1.5"
           >
             <div className="flex items-start justify-between gap-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1137,119 +1588,116 @@ export default function OfficialVsRealView() {
               </div>
             </div>
             <div className="text-2xl text-indigo-600 dark:text-indigo-400">
-              {summary.zupOfficialTotal.toLocaleString('tr-TR')}
+              {poolStats.zupActiveTotal.toLocaleString('tr-TR')}
               <span className="text-xs text-slate-400 ml-1">{lang === 'ru' ? 'чел.' : 'Kişi'}</span>
             </div>
             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800/80">
               <span>
                 {lang === 'ru' ? 'Актив в обоих:' : 'Aktif Eşleşen:'}{' '}
                 <strong className="text-slate-800 dark:text-slate-200 font-normal">
-                  {summary.matchedActiveBoth.toLocaleString('tr-TR')}
+                  {poolStats.bothActive.toLocaleString('tr-TR')}
                 </strong>
               </span>
               <span>
-                {lang === 'ru' ? 'Уволен в eBA:' : 'eBA Çıkışlı:'}{' '}
+                {lang === 'ru' ? 'Только ЗУП:' : 'Tek Taraflı:'}{' '}
                 <strong className="text-rose-600 dark:text-rose-400 font-normal">
-                  {summary.zupActiveButRealExited}
+                  {poolStats.onlyZup.toLocaleString('tr-TR')}
                 </strong>
               </span>
             </div>
           </div>
 
-          {/* Card 3: Active in BOTH (How many active employees work officially) */}
+          {/* Card 3: Active in BOTH */}
           <div
-            onClick={() => setSelectedFilter('FULL_MATCH')}
+            onClick={() => {
+              setSelectedPermitKey('ALL');
+              setSelectedFilter('BOTH_ACTIVE');
+              scrollToTable();
+            }}
             className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400 transition-all cursor-pointer shadow-2xs space-y-1.5"
           >
             <div className="flex items-center justify-between text-[11px] text-emerald-800 dark:text-emerald-300">
-              <span>{lang === 'ru' ? 'РАБОТАЮТ ОФИЦИАЛЬНО (В ОБОИХ)' : 'MEVCUTTAN RESMİDE ÇALIŞAN'}</span>
+              <span>{lang === 'ru' ? 'АКТИВ В ОБОИХ (РЕАЛ + ОФИЦ.)' : 'HER İKİSİNDE AKTİF (REAL + RESMİ)'}</span>
               <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl text-emerald-700 dark:text-emerald-300">
-                {summary.matchedActiveBoth.toLocaleString('tr-TR')}
+                {poolStats.bothActive.toLocaleString('tr-TR')}
               </span>
               <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[11px]">
-                %{summary.matchedActiveRateMainFirm} Pondera
+                %{poolStats.officialCoveragePct}
               </span>
             </div>
             <div className="w-full h-1.5 rounded-full bg-emerald-200/70 dark:bg-emerald-950 overflow-hidden">
               <div
                 className="h-full bg-emerald-500 rounded-full"
-                style={{ width: `${Math.min(100, summary.matchedActiveRateMainFirm)}%` }}
+                style={{ width: `${Math.min(100, poolStats.officialCoveragePct)}%` }}
               />
             </div>
             <div className="flex items-center justify-between text-[10.5px] text-emerald-800/90 dark:text-emerald-300/90">
               <span>
                 {lang === 'ru'
-                  ? `Осн. штат: %${summary.matchedActiveRateMainFirm}`
-                  : `Ana Kadro Resmi: %${summary.matchedActiveRateMainFirm}`}
+                  ? `От Real: %${poolStats.officialCoveragePct}`
+                  : `Real İçinde: %${poolStats.officialCoveragePct}`}
               </span>
               <span>
                 {lang === 'ru'
-                  ? `Весь штат: %${summary.matchedActiveRateAll}`
-                  : `Tüm Saha: %${summary.matchedActiveRateAll}`}
+                  ? `От общего: %${poolStats.bothPctOfTotal}`
+                  : `Genel Havuz: %${poolStats.bothPctOfTotal}`}
               </span>
             </div>
           </div>
 
-          {/* Card 4: Active in 1C ZUP but EXITED in Real eBA (Transfers Excluded) */}
+          {/* Card 4: Active in 1C ZUP ONLY (eBA Exited or Not in eBA) — No Transfer Summary */}
           <div
             onClick={() => {
-              setSelectedFilter('ZUP_ACTIVE_REAL_EXIT');
+              setSelectedPermitKey('ALL');
+              setSelectedFilter('ONLY_ZUP_ACTIVE');
               scrollToTable();
             }}
             className="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 hover:border-rose-400 transition-all cursor-pointer shadow-2xs space-y-1.5"
           >
             <div className="flex items-center justify-between text-[11px] text-rose-800 dark:text-rose-300">
-              <span>{lang === 'ru' ? 'В ЗУП АКТИВЕН / В eBA УВОЛЕН' : "ZUP'TA AKTİF / REAL'DE ÇIKIŞ"}</span>
+              <span>{lang === 'ru' ? 'ТОЛЬКО В 1С ЗУП (НЕТ В eBA)' : "SADECE RESMİ'DE (1C ZUP) AKTİF"}</span>
               <UserX className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl text-rose-600 dark:text-rose-400">
-                {summary.zupActiveButRealExited.toLocaleString('tr-TR')}
+                {poolStats.onlyZup.toLocaleString('tr-TR')}
               </span>
-              <span className="px-1.5 py-0.2 rounded bg-rose-600 text-white text-[10.5px]">
-                {lang === 'ru' ? 'Без переводов' : 'Transfer Hariç Çıkış'}
+              <span className="text-[11px] text-rose-700 dark:text-rose-300">
+                ({lang === 'ru' ? 'чел.' : 'Kişi'})
               </span>
             </div>
             <div className="flex items-center justify-between text-[10.5px] pt-1 border-t border-rose-200/60 dark:border-rose-800/60">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedFilter('SITE_TRANSFER_PERMIT_CHECK');
-                  scrollToTable();
-                }}
-                className="text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
-              >
-                {lang === 'ru' ? 'Перевод объекта:' : 'Şantiye Transferi:'}{' '}
-                <strong>{summary.zupTransferPermitCheckCount ?? 0}</strong>
-              </button>
               <span className="text-rose-700 dark:text-rose-300">
-                {lang === 'ru' ? 'Уволен:' : 'Gerçek Çıkış:'} <strong>{summary.zupActiveButRealExited}</strong>
+                {lang === 'ru' ? 'Уволен в eBA:' : "eBA'da Çıkışlı:"} <strong>{poolStats.onlyZupExited}</strong>
+              </span>
+              <span className="text-purple-700 dark:text-purple-300">
+                {lang === 'ru' ? 'Нет в eBA:' : 'eBA Kaydı Yok:'} <strong>{poolStats.onlyZupNoEba}</strong>
               </span>
             </div>
           </div>
 
-          {/* Card 5: Active in Real eBA but NOT in 1C ZUP */}
+          {/* Card 5: Active in Real eBA ONLY (Not in 1C ZUP) */}
           <div
             onClick={() => {
-              setSelectedFilter('REAL_ACTIVE_NO_ZUP_MAIN');
+              setSelectedPermitKey('ALL');
+              setSelectedFilter('ONLY_REAL_ACTIVE');
               scrollToTable();
             }}
             className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 hover:border-amber-400 transition-all cursor-pointer shadow-2xs space-y-1.5"
           >
             <div className="flex items-center justify-between text-[11px] text-amber-800 dark:text-amber-300">
-              <span>{lang === 'ru' ? 'АКТИВ В eBA / НЕТ В 1С ЗУП' : "REAL'DE AKTİF / ZUP'TA YOK"}</span>
+              <span>{lang === 'ru' ? 'ТОЛЬКО В eBA (НЕТ В 1С ЗУП)' : "SADECE REAL'DE (eBA) AKTİF"}</span>
               <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl text-amber-700 dark:text-amber-300">
-                {summary.realActiveNotInZupTotal.toLocaleString('tr-TR')}
+                {poolStats.onlyReal.toLocaleString('tr-TR')}
               </span>
               <span className="text-[11px] text-amber-700 dark:text-amber-300">
-                ({lang === 'ru' ? 'Человек' : 'Kişi'})
+                ({lang === 'ru' ? 'чел.' : 'Kişi'})
               </span>
             </div>
             <div className="flex items-center justify-between text-[10.5px] text-amber-800/90 dark:text-amber-300/90 pt-1 border-t border-amber-200/60 dark:border-amber-800/60">
@@ -1259,7 +1707,7 @@ export default function OfficialVsRealView() {
               </span>
               <span>
                 {lang === 'ru' ? 'Ранее:' : 'Önceki Giriş:'}{' '}
-                <strong>{Math.max(0, summary.realActiveNotInZupTotal - summary.realActiveNotInZupRecentHire)}</strong>
+                <strong>{Math.max(0, poolStats.onlyReal - summary.realActiveNotInZupRecentHire)}</strong>
               </span>
             </div>
           </div>
@@ -1278,8 +1726,8 @@ export default function OfficialVsRealView() {
               </span>
               <h3 className="text-xs sm:text-sm text-slate-900 dark:text-white">
                 {lang === 'ru'
-                  ? 'Сравнение текущего штата, переводов и уволенных (1С ЗУП vs eBA Real) — нажмите на сегмент для фильтрации таблицы'
-                  : 'Resmi (1C ZUP) ve Real (eBA) Mevcut Kadrolar, Şantiye Transferleri & Çıkışlılar Yan Yana Karşılaştırma Grafiği'}
+                  ? 'Сравнение общего штата (1С ЗУП vs eBA Real) — нажмите на любую группу для вывода списка'
+                  : 'Resmi (1C ZUP) ve Real (eBA) Genel Kadro Dağılımı & Karşılaştırma Grafiği'}
               </h3>
             </div>
             <span className="text-[11px] text-indigo-600 dark:text-indigo-400">
@@ -1290,402 +1738,267 @@ export default function OfficialVsRealView() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* Left 6 Cols: Side-by-Side Stacked & Grouped Bar Comparison of Workforce Status */}
+            {/* Left 6 Cols: Crystal-Clear Interactive Reconciliation Breakdown Chart */}
             <div className="lg:col-span-6 p-4 rounded-2xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800 space-y-3.5">
-              <div className="flex items-center justify-between">
-                <div className="text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-500" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>
                     {lang === 'ru'
-                      ? '1. Сопоставление численности и статуса работы (1С ЗУП ↔ eBA Real)'
-                      : '1. Toplam Personel ve Çalışma Durumu Yan Yana Dağılımı (1C ZUP ↔ eBA Real)'}
+                      ? '1. Общий пул персонала: В обоих vs Только в одной системе'
+                      : '1. Genel Personel Dağılımı: İkisinde Ortak vs Tek Tarafta Kalanlar'}
                   </span>
                 </div>
-                <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                  ZUP: <strong>{summary.zupOfficialTotal.toLocaleString('tr-TR')}</strong> | Real:{' '}
-                  <strong>{summary.realActiveTotal.toLocaleString('tr-TR')}</strong>
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPermitKey('ALL');
+                    setSelectedFilter('ALL');
+                    scrollToTable();
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-indigo-100 hover:bg-indigo-200/80 dark:bg-indigo-950/90 dark:hover:bg-indigo-900 border border-indigo-300 dark:border-indigo-700 text-indigo-900 dark:text-indigo-200 text-[11px] font-bold transition-colors cursor-pointer"
+                  title={lang === 'ru' ? 'Показать всех уникальных сотрудников' : 'Tüm tekil personelleri tabloda listele'}
+                >
+                  {lang === 'ru' ? 'Всего уникальных:' : 'Genel Tekil Toplam:'}{' '}
+                  {poolStats.uniqueGrandTotal.toLocaleString('tr-TR')} {lang === 'ru' ? 'чел.' : 'Kişi'}
+                </button>
               </div>
 
-              {/* Single Horizontal Axis Line (Deduplicated Union Total) with 1C ZUP Above & eBA Real Below */}
-              {(() => {
-                const zupTrans = summary.zupTransferPermitCheckCount || 0;
-                const bothActive = summary.matchedActiveBoth || 0;
-                const ebaOnlyActive = summary.realActiveNotInZupTotal || 0;
-                const zupOnlyNoEba = dc.zupOnlyNoEba || summary.zupOnlyNotInRealDB || 0;
-                const zupActiveEbaExit = summary.zupActiveButRealExited || 0;
-                const dedupUnionTotal = bothActive + ebaOnlyActive + zupOnlyNoEba + zupActiveEbaExit;
+              {/* Clean Proportional 100% Stacked Bar */}
+              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200/90 dark:border-slate-800 space-y-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10.5px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      {lang === 'ru'
+                        ? 'Общая формула (без дубликатов):'
+                        : 'Net Toplam Hesabı (Tekil Kişi):'}
+                    </span>
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                      <strong className="text-emerald-600 dark:text-emerald-400">{poolStats.bothActive.toLocaleString('tr-TR')}</strong>
+                      {' + '}
+                      <strong className="text-amber-600 dark:text-amber-400">{poolStats.onlyReal.toLocaleString('tr-TR')}</strong>
+                      {' + '}
+                      <strong className="text-rose-600 dark:text-rose-400">{poolStats.onlyZup.toLocaleString('tr-TR')}</strong>
+                      {' = '}
+                      <strong className="text-indigo-700 dark:text-indigo-300">{poolStats.uniqueGrandTotal.toLocaleString('tr-TR')}</strong>
+                    </span>
+                  </div>
 
-                const cum1 = bothActive;
-                const cum2 = cum1 + ebaOnlyActive;
-                const cum3 = cum2 + zupOnlyNoEba;
-                const cum4 = dedupUnionTotal;
+                  {/* 100% Proportional Clickable Stacked Bar */}
+                  <div className="w-full h-9 rounded-xl overflow-hidden flex bg-slate-100 dark:bg-slate-800 p-0.5 gap-0.5 shadow-inner">
+                    <button
+                      type="button"
+                      style={{ width: `${Math.max(poolStats.bothPctOfTotal, 10)}%` }}
+                      onClick={() => {
+                        setSelectedPermitKey('ALL');
+                        setSelectedFilter('BOTH_ACTIVE');
+                        scrollToTable();
+                      }}
+                      className="h-full rounded-l-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center px-2 transition-all cursor-pointer truncate"
+                      title={lang === 'ru' ? 'Активны в eBA и 1С ЗУП' : 'Hem Real (eBA) hem Resmi (1C ZUP) aktif — listeyi aç'}
+                    >
+                      {poolStats.bothActive.toLocaleString('tr-TR')} (%{poolStats.bothPctOfTotal})
+                    </button>
+                    {poolStats.onlyReal > 0 && (
+                      <button
+                        type="button"
+                        style={{ width: `${Math.max(poolStats.onlyRealPctOfTotal, 8)}%` }}
+                        onClick={() => {
+                          setSelectedPermitKey('ALL');
+                          setSelectedFilter('ONLY_REAL_ACTIVE');
+                          scrollToTable();
+                        }}
+                        className="h-full bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold flex items-center justify-center px-1.5 transition-all cursor-pointer truncate"
+                        title={lang === 'ru' ? 'Только в eBA (нет в 1С ЗУП)' : "Sadece Real'de (eBA) aktif, 1C ZUP'ta yok — listeyi aç"}
+                      >
+                        {poolStats.onlyReal.toLocaleString('tr-TR')} (%{poolStats.onlyRealPctOfTotal})
+                      </button>
+                    )}
+                    {poolStats.onlyZup > 0 && (
+                      <button
+                        type="button"
+                        style={{ width: `${Math.max(poolStats.onlyZupPctOfTotal, 6)}%` }}
+                        onClick={() => {
+                          setSelectedPermitKey('ALL');
+                          setSelectedFilter('ONLY_ZUP_ACTIVE');
+                          scrollToTable();
+                        }}
+                        className="h-full rounded-r-lg bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-bold flex items-center justify-center px-1.5 transition-all cursor-pointer truncate"
+                        title={lang === 'ru' ? 'Только в 1С ЗУП (уволен или нет в eBA)' : "Sadece Resmi'de (1C ZUP) aktif — listeyi aç"}
+                      >
+                        {poolStats.onlyZup.toLocaleString('tr-TR')}
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-                return (
-                  <div className="p-3 rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200/90 dark:border-slate-800 space-y-2">
-                    {/* 4-Column Segment Header Labels */}
-                    <div className="flex items-stretch gap-1.5 text-[10px]">
-                      <div style={{ width: '44%' }} className="px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
-                        <span className="truncate font-semibold">
-                          1. {lang === 'ru' ? 'В обоих (Актив)' : 'Her İkisinde Mevcut'}
-                        </span>
-                        <strong>{bothActive.toLocaleString('tr-TR')}</strong>
-                      </div>
-                      <div style={{ width: '20%' }} className="px-2 py-1 rounded-lg bg-slate-500/10 border border-slate-400/30 text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span className="truncate font-semibold">
-                          2. {lang === 'ru' ? 'Только eBA' : "eBA'da Var"}
-                        </span>
-                        <strong>{ebaOnlyActive.toLocaleString('tr-TR')}</strong>
-                      </div>
-                      <div style={{ width: '17%' }} className="px-2 py-1 rounded-lg bg-purple-500/10 border border-purple-400/30 text-purple-800 dark:text-purple-300 flex items-center justify-between">
-                        <span className="truncate font-semibold">
-                          3. {lang === 'ru' ? 'Только ЗУП' : "ZUP'ta Var"}
-                        </span>
-                        <strong>{zupOnlyNoEba.toLocaleString('tr-TR')}</strong>
-                      </div>
-                      <div style={{ width: '19%' }} className="px-2 py-1 rounded-lg bg-rose-500/10 border border-rose-400/30 text-rose-800 dark:text-rose-300 flex items-center justify-between">
-                        <span className="truncate font-semibold">
-                          4. {lang === 'ru' ? 'ЗУП / Увол.' : 'Mevcut / Çıkışlı'}
-                        </span>
-                        <strong>{zupActiveEbaExit.toLocaleString('tr-TR')}</strong>
-                      </div>
+                {/* 3 Crystal-Clear Clickable Category Bars */}
+                <div className="space-y-2">
+                  {/* Row 1: Both Active */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPermitKey('ALL');
+                      setSelectedFilter('BOTH_ACTIVE');
+                      scrollToTable();
+                    }}
+                    className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                      selectedFilter === 'BOTH_ACTIVE'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 ring-1 ring-emerald-400/50'
+                        : 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 hover:border-emerald-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                        {lang === 'ru'
+                          ? '1. В обоих системах (eBA Real + 1С ЗУП Актив)'
+                          : '1. Her İkisinde de Var (Real & Resmi Aktif)'}
+                      </span>
+                      <span className="font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                        {poolStats.bothActive.toLocaleString('tr-TR')} {lang === 'ru' ? 'чел.' : 'Kişi'}{' '}
+                        <span className="text-[10.5px] font-normal opacity-80">(%{poolStats.bothPctOfTotal})</span>
+                      </span>
                     </div>
-
-                    {/* TOP TRACK (ABOVE THE LINE): 1C ZUP Official Workforce */}
-                    <div className="space-y-1 pt-0.5">
-                      <div className="flex items-center justify-between text-[11px] px-0.5">
-                        <span className="text-purple-700 dark:text-purple-300 font-semibold flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-purple-500" />
-                          {lang === 'ru' ? '▲ ВЕРХ: 1С ЗУП (Официальный штат)' : '▲ ÜST: 1C ZUP Resmi Kadro'}
-                        </span>
-                        <span className="text-slate-700 dark:text-slate-300">
-                          {lang === 'ru' ? 'Актив ЗУП:' : 'ZUP Mevcut:'}{' '}
-                          <strong className="text-slate-900 dark:text-white">
-                            {summary.zupOfficialTotal.toLocaleString('tr-TR')}
-                          </strong>
-                        </span>
-                      </div>
-
-                      <div className="flex items-stretch gap-1.5 h-9">
-                        {/* Seg 1 (Both Active): Solid Green Bar (Equal to eBA below) */}
-                        <div
-                          style={{ width: '44%' }}
-                          className="h-full rounded-lg bg-emerald-500 text-white flex items-center justify-between px-2.5 gap-1 shadow-2xs overflow-hidden"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPermitKey('ALL');
-                              setSelectedFilter('FULL_MATCH');
-                              scrollToTable();
-                            }}
-                            className="flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer truncate"
-                            title="Her iki sistemde de mevcut olan personeller (Yeşil eşit bar)"
-                          >
-                            <span>
-                              {lang === 'ru' ? 'В обоих:' : 'İkisinde:'} {bothActive.toLocaleString('tr-TR')}
-                            </span>
-                          </button>
-                          {zupTrans > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedPermitKey('ALL');
-                                setSelectedFilter('SITE_TRANSFER_PERMIT_CHECK');
-                                scrollToTable();
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-emerald-700/80 hover:bg-emerald-800 text-white text-[9.5px] font-semibold shrink-0 cursor-pointer transition"
-                              title="Şirket İçi Şantiye Transferi"
-                            >
-                              +{zupTrans} Trf.
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Seg 2 (In eBA Only -> EMPTY in 1C ZUP) */}
-                        <button
-                          type="button"
-                          style={{ width: '20%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('REAL_ACTIVE_NO_ZUP_MAIN');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-900/30 hover:bg-slate-100/60 text-slate-400 dark:text-slate-500 text-[10px] font-medium flex items-center justify-center px-1 transition cursor-pointer truncate"
-                          title="eBA'da mevcut (899) ancak 1C ZUP'ta kaydı yok (ZUP'ta Boş)"
-                        >
-                          <span>{lang === 'ru' ? 'В ЗУП Пусто' : "ZUP'ta Boş"}</span>
-                        </button>
-
-                        {/* Seg 3 (In ZUP Only -> Light Purple Bar in 1C ZUP) */}
-                        <button
-                          type="button"
-                          style={{ width: '17%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('ZUP_ONLY_NO_EBA');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg bg-purple-400 hover:bg-purple-500 dark:bg-purple-500/85 dark:hover:bg-purple-500 text-white text-[10.5px] font-semibold flex items-center justify-center px-1.5 shadow-2xs transition cursor-pointer truncate"
-                          title="Sadece 1C ZUP'ta olup eBA'da kaydı olmayanlar (Açık Mor)"
-                        >
-                          <span>
-                            {lang === 'ru' ? 'ЗУП:' : 'ZUP:'} {zupOnlyNoEba}
-                          </span>
-                        </button>
-
-                        {/* Seg 4 (Active in ZUP, Exited in eBA -> Light Purple Bar in 1C ZUP, Equal to eBA Exited below) */}
-                        <button
-                          type="button"
-                          style={{ width: '19%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('ZUP_ACTIVE_REAL_EXIT');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg bg-purple-400 hover:bg-purple-500 dark:bg-purple-500/85 dark:hover:bg-purple-500 text-white text-[10.5px] font-semibold flex items-center justify-center px-1.5 shadow-2xs transition cursor-pointer truncate"
-                          title="1C ZUP'ta mevcut (aktif) olup eBA'da çıkışlı olanlar"
-                        >
-                          <span>
-                            {lang === 'ru' ? 'Актив:' : 'Mevcut:'} {zupActiveEbaExit}
-                          </span>
-                        </button>
-                      </div>
+                    <div className="w-full h-2 rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 rounded-full transition-all"
+                        style={{ width: `${poolStats.bothPctOfTotal}%` }}
+                      />
                     </div>
+                  </button>
 
-                    {/* CENTER SINGLE HORIZONTAL LINE: Deduplicated Union of Active Personnel Across Both Systems */}
-                    <div className="py-1.5 px-0.5">
-                      <div className="flex items-center justify-between text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold mb-1">
-                        <span>
-                          {lang === 'ru'
-                            ? '── Единая шкала (Уникальный пул обоих систем без дубликатов)'
-                            : '── Tek Yatay Referans Çizgisi (İki Sistem Tekil Mevcut Toplamı / Remove Duplicate)'}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/90 border border-indigo-300 dark:border-indigo-700 text-indigo-900 dark:text-indigo-200 font-bold">
-                          {lang === 'ru' ? 'Всего уникальных:' : 'Tekil Toplam:'}{' '}
-                          {dedupUnionTotal.toLocaleString('tr-TR')} {lang === 'ru' ? 'чел.' : 'Kişi'}
-                        </span>
-                      </div>
-
-                      {/* Continuous Horizontal Axis Line with Column Division Ticks */}
-                      <div className="relative flex items-center w-full">
-                        <div className="w-full h-1.5 rounded-full bg-gradient-to-r from-emerald-500 via-slate-400 to-purple-500 shadow-2xs" />
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[9.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        <div style={{ width: '44%' }} className="flex justify-between pr-1 border-r border-slate-300 dark:border-slate-700">
-                          <span>0</span>
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            {cum1.toLocaleString('tr-TR')}
-                          </span>
-                        </div>
-                        <div style={{ width: '20%' }} className="flex justify-end pr-1 border-r border-slate-300 dark:border-slate-700">
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">
-                            {cum2.toLocaleString('tr-TR')}
-                          </span>
-                        </div>
-                        <div style={{ width: '17%' }} className="flex justify-end pr-1 border-r border-slate-300 dark:border-slate-700">
-                          <span className="font-semibold text-purple-700 dark:text-purple-300">
-                            {cum3.toLocaleString('tr-TR')}
-                          </span>
-                        </div>
-                        <div style={{ width: '19%' }} className="flex justify-end">
-                          <span className="font-bold text-indigo-700 dark:text-indigo-300">
-                            {cum4.toLocaleString('tr-TR')}
-                          </span>
-                        </div>
-                      </div>
+                  {/* Row 2: Only Real (eBA) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPermitKey('ALL');
+                      setSelectedFilter('ONLY_REAL_ACTIVE');
+                      scrollToTable();
+                    }}
+                    className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                      selectedFilter === 'ONLY_REAL_ACTIVE'
+                        ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-500 ring-1 ring-amber-400/50'
+                        : 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 hover:border-amber-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+                        {lang === 'ru'
+                          ? '2. Только в eBA Real (Нет в 1С ЗУП)'
+                          : "2. Tek Taraflı — Sadece Real'de (eBA) Var, 1C ZUP'ta Yok"}
+                      </span>
+                      <span className="font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                        {poolStats.onlyReal.toLocaleString('tr-TR')} {lang === 'ru' ? 'чел.' : 'Kişi'}{' '}
+                        <span className="text-[10.5px] font-normal opacity-80">(%{poolStats.onlyRealPctOfTotal})</span>
+                      </span>
                     </div>
-
-                    {/* BOTTOM TRACK (BELOW THE LINE): eBA Real Workforce */}
-                    <div className="space-y-1 pb-0.5">
-                      <div className="flex items-stretch gap-1.5 h-9">
-                        {/* Seg 1 (Both Active): Solid Green Bar (Equal to 1C ZUP above) */}
-                        <button
-                          type="button"
-                          style={{ width: '44%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('FULL_MATCH');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-between px-2.5 shadow-2xs transition cursor-pointer truncate"
-                          title="Her iki sistemde de mevcut olan personeller (Yeşil eşit bar)"
-                        >
-                          <span>
-                            {lang === 'ru' ? 'В обоих:' : 'İkisinde:'} {bothActive.toLocaleString('tr-TR')}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-700/75 text-[9.5px]">
-                            %{summary.matchedActiveRateAll}
-                          </span>
-                        </button>
-
-                        {/* Seg 2 (In eBA Only -> Solid GREY Bar in eBA, Blank in ZUP above) */}
-                        <button
-                          type="button"
-                          style={{ width: '20%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('REAL_ACTIVE_NO_ZUP_MAIN');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg bg-slate-500 hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 text-white text-[10.5px] font-semibold flex items-center justify-center px-1.5 shadow-2xs transition cursor-pointer truncate"
-                          title="eBA Real'de mevcut olup 1C ZUP'ta olmayan personeller (Gri Bar)"
-                        >
-                          <span>
-                            {lang === 'ru' ? 'В eBA:' : "eBA'da Var:"} {ebaOnlyActive.toLocaleString('tr-TR')}
-                          </span>
-                        </button>
-
-                        {/* Seg 3 (In ZUP Only -> EMPTY in eBA) */}
-                        <button
-                          type="button"
-                          style={{ width: '17%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('ZUP_ONLY_NO_EBA');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg border-2 border-dashed border-purple-300 dark:border-purple-800/70 bg-purple-50/30 dark:bg-purple-950/20 hover:bg-purple-100/40 text-purple-400 dark:text-purple-400/80 text-[10px] font-medium flex items-center justify-center px-1 transition cursor-pointer truncate"
-                          title="Sadece 1C ZUP'ta olup eBA'da olmayanlar (eBA'da Boş)"
-                        >
-                          <span>{lang === 'ru' ? 'В eBA Пусто' : "eBA'da Boş"}</span>
-                        </button>
-
-                        {/* Seg 4 (Active in ZUP, Exited in eBA -> Equal-width Exited Bar in eBA) */}
-                        <button
-                          type="button"
-                          style={{ width: '19%' }}
-                          onClick={() => {
-                            setSelectedPermitKey('ALL');
-                            setSelectedFilter('ZUP_ACTIVE_REAL_EXIT');
-                            scrollToTable();
-                          }}
-                          className="h-full rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[10.5px] font-semibold flex items-center justify-center px-1.5 shadow-2xs transition cursor-pointer truncate"
-                          title="1C ZUP'ta mevcut görünürken eBA Real'de çıkışlı olanlar (Eşit Bar)"
-                        >
-                          <span>
-                            {lang === 'ru' ? 'Уволен:' : 'Çıkışlı:'} {zupActiveEbaExit}
-                          </span>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] px-0.5">
-                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                          {lang === 'ru' ? '▼ НИЗ: eBA Real (Реальный штат)' : '▼ ALT: eBA Real Saha Kadrosu'}
-                        </span>
-                        <span className="text-slate-700 dark:text-slate-300">
-                          {lang === 'ru' ? 'Актив eBA:' : 'eBA Mevcut:'}{' '}
-                          <strong className="text-slate-900 dark:text-white">
-                            {summary.realActiveTotal.toLocaleString('tr-TR')}
-                          </strong>
-                          {' • '}
-                          <span className="text-rose-600 dark:text-rose-400">
-                            {lang === 'ru' ? 'Уволен:' : 'Çıkışlı:'} <strong>{zupActiveEbaExit}</strong>
-                          </span>
-                        </span>
-                      </div>
+                    <div className="w-full h-2 rounded-full bg-amber-100 dark:bg-amber-950 overflow-hidden">
+                      <div
+                        className="h-full bg-amber-500 rounded-full transition-all"
+                        style={{ width: `${poolStats.onlyRealPctOfTotal}%` }}
+                      />
                     </div>
-                  </div>
-                );
-              })()}
+                  </button>
 
-              {/* Interactive Status Breakdown Grid (5 Clickable Status Pills without Subcontractor Split) */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPermitKey('ALL');
-                    setSelectedFilter('FULL_MATCH');
-                    scrollToTable();
-                  }}
-                  className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${selectedFilter === 'FULL_MATCH'
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : 'bg-white dark:bg-[#131C31] border-emerald-200 dark:border-emerald-900/60 hover:border-emerald-400'
+                  {/* Row 3: Only Resmi (1C ZUP) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPermitKey('ALL');
+                      setSelectedFilter('ONLY_ZUP_ACTIVE');
+                      scrollToTable();
+                    }}
+                    className={`w-full p-2.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                      selectedFilter === 'ONLY_ZUP_ACTIVE'
+                        ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-500 ring-1 ring-rose-400/50'
+                        : 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 hover:border-rose-400'
                     }`}
-                >
-                  <div className="text-[10px] opacity-85 truncate">İkisinde Mevcut</div>
-                  <div className="text-sm font-semibold mt-0.5 flex items-baseline justify-between">
-                    <span>{summary.matchedActiveBoth.toLocaleString('tr-TR')}</span>
-                    <span className="text-[9.5px] opacity-80">%{summary.matchedActiveRateAll}</span>
-                  </div>
-                </button>
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-rose-800 dark:text-rose-300 flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
+                        {lang === 'ru'
+                          ? `3. Только в 1С ЗУП (Уволен в eBA: ${poolStats.onlyZupExited} • Нет в eBA: ${poolStats.onlyZupNoEba})`
+                          : `3. Tek Taraflı — Sadece Resmi'de (1C ZUP) Var (eBA Çıkış: ${poolStats.onlyZupExited} • eBA Yok: ${poolStats.onlyZupNoEba})`}
+                      </span>
+                      <span className="font-bold text-rose-700 dark:text-rose-300 whitespace-nowrap">
+                        {poolStats.onlyZup.toLocaleString('tr-TR')} {lang === 'ru' ? 'чел.' : 'Kişi'}{' '}
+                        <span className="text-[10.5px] font-normal opacity-80">(%{poolStats.onlyZupPctOfTotal})</span>
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-rose-100 dark:bg-rose-950 overflow-hidden">
+                      <div
+                        className="h-full bg-rose-500 rounded-full transition-all"
+                        style={{ width: `${Math.max(poolStats.onlyZupPctOfTotal, poolStats.onlyZup > 0 ? 2 : 0)}%` }}
+                      />
+                    </div>
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPermitKey('ALL');
-                    setSelectedFilter('SITE_TRANSFER_PERMIT_CHECK');
-                    scrollToTable();
-                  }}
-                  className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${selectedFilter === 'SITE_TRANSFER_PERMIT_CHECK'
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : 'bg-white dark:bg-[#131C31] border-indigo-200 dark:border-indigo-900/60 hover:border-indigo-400'
-                    }`}
-                >
-                  <div className="text-[10px] opacity-85 truncate">Şantiye Transferi</div>
-                  <div className="text-sm font-semibold mt-0.5 flex items-baseline justify-between">
-                    <span>{(summary.zupTransferPermitCheckCount || 0).toLocaleString('tr-TR')}</span>
-                    <span className="text-[9.5px] opacity-80">İzin Kntr.</span>
+                {/* System Totals Quick Reconciliation + Direct Excel Download */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPermitKey('ALL');
+                        setSelectedFilter('ALL_REAL_ACTIVE');
+                        scrollToTable();
+                      }}
+                      className="text-left min-w-0 cursor-pointer hover:underline"
+                    >
+                      <div className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                        {lang === 'ru' ? 'ИТОГО АКТИВ eBA (Real)' : 'GENEL AKTİF REAL (eBA)'}
+                      </div>
+                      <div className="text-sm font-bold text-emerald-950 dark:text-white">
+                        {poolStats.realActiveTotal.toLocaleString('tr-TR')}{' '}
+                        <span className="text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
+                          ({poolStats.bothActive.toLocaleString('tr-TR')} + {poolStats.onlyReal.toLocaleString('tr-TR')})
+                        </span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportActiveRealExcel}
+                      title={lang === 'ru' ? 'Скачать активный список eBA (.xlsx)' : 'Genel Aktif Real (eBA) Listesini Excel İndir'}
+                      className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPermitKey('ALL');
-                    setSelectedFilter('ZUP_ACTIVE_REAL_EXIT');
-                    scrollToTable();
-                  }}
-                  className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${selectedFilter === 'ZUP_ACTIVE_REAL_EXIT'
-                    ? 'bg-rose-600 text-white border-rose-600'
-                    : 'bg-white dark:bg-[#131C31] border-rose-200 dark:border-rose-900/60 hover:border-rose-400'
-                    }`}
-                >
-                  <div className="text-[10px] opacity-85 truncate">ZUP Var / Real Çıkış</div>
-                  <div className="text-sm font-semibold mt-0.5 flex items-baseline justify-between">
-                    <span>{summary.zupActiveButRealExited.toLocaleString('tr-TR')}</span>
-                    <span className="text-[9.5px] opacity-80">Düşülecek</span>
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPermitKey('ALL');
+                        setSelectedFilter('ALL_ZUP_ACTIVE');
+                        scrollToTable();
+                      }}
+                      className="text-left min-w-0 cursor-pointer hover:underline"
+                    >
+                      <div className="text-[10px] font-semibold text-indigo-800 dark:text-indigo-300">
+                        {lang === 'ru' ? 'ИТОГО АКТИВ 1С ЗУП (Офиц.)' : 'GENEL AKTİF RESMİ (1C ZUP)'}
+                      </div>
+                      <div className="text-sm font-bold text-indigo-950 dark:text-white">
+                        {poolStats.zupActiveTotal.toLocaleString('tr-TR')}{' '}
+                        <span className="text-[10px] font-normal text-indigo-700 dark:text-indigo-400">
+                          ({poolStats.bothActive.toLocaleString('tr-TR')} + {poolStats.onlyZup.toLocaleString('tr-TR')})
+                        </span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportActiveOfficialExcel}
+                      title={lang === 'ru' ? 'Скачать активный список 1С ЗУП (.xlsx)' : 'Genel Aktif Resmi (1C ZUP) Listesini Excel İndir'}
+                      className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPermitKey('ALL');
-                    setSelectedFilter('REAL_ACTIVE_NO_ZUP_MAIN');
-                    scrollToTable();
-                  }}
-                  className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${selectedFilter === 'REAL_ACTIVE_NO_ZUP_MAIN'
-                    ? 'bg-amber-600 text-white border-amber-600'
-                    : 'bg-white dark:bg-[#131C31] border-amber-200 dark:border-amber-900/60 hover:border-amber-400'
-                    }`}
-                >
-                  <div className="text-[10px] opacity-85 truncate">Real Var / ZUP Yok</div>
-                  <div className="text-sm font-semibold mt-0.5 flex items-baseline justify-between">
-                    <span>{summary.realActiveNotInZupTotal.toLocaleString('tr-TR')}</span>
-                    <span className="text-[9.5px] opacity-80">Eklenecek</span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedPermitKey('ALL');
-                    setSelectedFilter('ZUP_ONLY_NO_EBA');
-                    scrollToTable();
-                  }}
-                  className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${selectedFilter === 'ZUP_ONLY_NO_EBA'
-                    ? 'bg-purple-600 text-white border-purple-600'
-                    : 'bg-white dark:bg-[#131C31] border-purple-200 dark:border-purple-900/60 hover:border-purple-400'
-                    }`}
-                >
-                  <div className="text-[10px] opacity-85 truncate">Sadece ZUP&apos;ta Var</div>
-                  <div className="text-sm font-semibold mt-0.5 flex items-baseline justify-between">
-                    <span>{summary.zupOnlyNotInRealDB.toLocaleString('tr-TR')}</span>
-                    <span className="text-[9.5px] opacity-80">eBA Yok</span>
-                  </div>
-                </button>
+                </div>
               </div>
             </div>
 
@@ -1810,7 +2123,7 @@ export default function OfficialVsRealView() {
                         ZUP:{ps.zupCount} / Real:{ps.realActiveCount}
                       </div>
                       <div className="text-[9.5px] opacity-75">
-                        Trf:{ps.zupTransferCount || 0} • Çık:{ps.zupRealExitedCount || 0}
+                        {lang === 'ru' ? 'Увол:' : 'Çıkış:'} {ps.zupRealExitedCount || 0}
                       </div>
                     </button>
                   );
@@ -1866,7 +2179,7 @@ export default function OfficialVsRealView() {
                     {lang === 'ru' ? 'Pondera Нет в ЗУП' : 'Ana Kadro Eksik'}
                   </th>
                   <th className="py-2 pl-2 text-right font-normal">
-                    {lang === 'ru' ? 'Перевод / Уволен' : 'Transfer / Çıkış'}
+                    {lang === 'ru' ? 'Уволен (в ЗУП)' : 'ZUP Aktif / Çıkış'}
                   </th>
                 </tr>
               </thead>
@@ -1959,14 +2272,6 @@ export default function OfficialVsRealView() {
                         </td>
                         <td className="py-2.5 pl-2 text-right">
                           <div className="inline-flex items-center justify-end gap-1">
-                            {(reg.transferCount || 0) > 0 && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10.5px]"
-                                title="Şirket İçi Şantiye Transferi"
-                              >
-                                Trf:{reg.transferCount}
-                              </span>
-                            )}
                             {reg.zupActiveRealExit > 0 ? (
                               <span
                                 className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10.5px]"
@@ -1975,7 +2280,7 @@ export default function OfficialVsRealView() {
                                 Çık:{reg.zupActiveRealExit}
                               </span>
                             ) : (
-                              (reg.transferCount || 0) === 0 && <span className="text-slate-400">0</span>
+                              <span className="text-slate-400">0</span>
                             )}
                           </div>
                         </td>
@@ -2035,17 +2340,12 @@ export default function OfficialVsRealView() {
                               </td>
                               <td className="py-2 pl-2 text-right">
                                 <div className="inline-flex items-center justify-end gap-1">
-                                  {(proj.transferCount || 0) > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[10px]">
-                                      Trf:{proj.transferCount}
-                                    </span>
-                                  )}
                                   {proj.zupActiveRealExit > 0 ? (
                                     <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px]">
                                       Çık:{proj.zupActiveRealExit}
                                     </span>
                                   ) : (
-                                    (proj.transferCount || 0) === 0 && <span className="text-slate-400">0</span>
+                                    <span className="text-slate-400">0</span>
                                   )}
                                 </div>
                               </td>
@@ -2144,6 +2444,297 @@ export default function OfficialVsRealView() {
                 </div>
               );
             })}
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          ADIM 2.3: RESMİ (1C ZUP) VS REAL (eBA) GÖREV / POZİSYON KARŞILAŞTIRMASI
+      ===================================================================== */}
+      <div className="p-5 rounded-3xl bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-800 shadow-2xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10.5px] font-semibold">
+              {lang === 'ru' ? 'ШАГ 2.3 • ДОЛЖНОСТИ' : '2.3 GÖREV KARŞILAŞTIRMASI'}
+            </span>
+            <h3 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+              {lang === 'ru'
+                ? 'Сравнение официальной (1С ЗУП) и фактической (eBA Real) должности'
+                : 'Resmi (1C ZUP) ↔ Real (eBA) Görev / Pozisyon Karşılaştırması'}
+            </h3>
+            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px]">
+              {roleComparison.totalBoth.toLocaleString('tr-TR')} {lang === 'ru' ? 'активных в обоих' : 'Eşleşen Aktif'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Mode Switcher: Summary Pairs vs Person-by-Person */}
+            <div className="flex items-center bg-slate-100 dark:bg-slate-800/90 rounded-xl p-0.5 border border-slate-200 dark:border-slate-700 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setRoleViewMode('summary')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                  roleViewMode === 'summary'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {lang === 'ru' ? 'Сводка должностей' : 'Görev Özeti'} ({roleComparison.pairs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoleViewMode('people')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer ${
+                  roleViewMode === 'people'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {lang === 'ru' ? 'По сотрудникам' : 'Kişi Bazlı Liste'} ({roleComparison.personRows.length.toLocaleString('tr-TR')})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportRoleComparisonExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-900 dark:text-emerald-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{lang === 'ru' ? 'Скачать (.xlsx)' : 'Görev Listesi (.xlsx)'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Role Comparison Mini KPIs + Filter Bar */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="p-3 rounded-2xl bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800">
+            <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+              {lang === 'ru' ? 'Всего проверено (в обоих)' : 'Karşılaştırılan Aktif Kadro'}
+            </div>
+            <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+              {roleComparison.totalBoth.toLocaleString('tr-TR')}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60">
+            <div className="text-[10.5px] text-amber-800 dark:text-amber-300">
+              {lang === 'ru' ? 'Разные названия должностей' : 'Farklı Görev / Ünvan Eşleşmesi'}
+            </div>
+            <div className="text-lg font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+              {roleComparison.diffCount.toLocaleString('tr-TR')}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60">
+            <div className="text-[10.5px] text-emerald-800 dark:text-emerald-300">
+              {lang === 'ru' ? 'Уникальных должностей (eBA / 1С)' : 'Benzersiz Görev (Real / Resmi)'}
+            </div>
+            <div className="text-lg font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
+              {roleComparison.uniqueRealRoleCount} <span className="text-xs font-normal text-slate-400">/</span>{' '}
+              {roleComparison.uniqueOfficialRoleCount}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60">
+            <div className="text-[10.5px] text-indigo-800 dark:text-indigo-300">
+              {lang === 'ru' ? 'Точное совпадение / Пусто в ЗУП' : 'Birebir Aynı / ZUP Görev Boş'}
+            </div>
+            <div className="text-lg font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
+              {roleComparison.sameCount.toLocaleString('tr-TR')}{' '}
+              <span className="text-xs font-normal text-slate-400">/</span>{' '}
+              <span className="text-rose-600 dark:text-rose-400">{roleComparison.missingOfficialCount}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Search & Only-Diff Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={roleSearch}
+              onChange={(e) => setRoleSearch(e.target.value)}
+              placeholder={
+                lang === 'ru'
+                  ? 'Поиск по должности (eBA / 1С), ФИО, таб. №...'
+                  : 'Real görev, Resmi görev (Должность), ad soyad veya sicil ara...'
+              }
+              className="w-full pl-8 pr-8 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden focus:border-emerald-500 text-slate-800 dark:text-slate-200"
+            />
+            {roleSearch && (
+              <button
+                type="button"
+                onClick={() => setRoleSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={roleOnlyDiff}
+              onChange={(e) => setRoleOnlyDiff(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            <span>{lang === 'ru' ? 'Только отличающиеся должности' : 'Sadece Farklı / Boş Görevleri Göster'}</span>
+          </label>
+        </div>
+
+        {/* Role Comparison Table */}
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+          {roleViewMode === 'summary' ? (
+            <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
+              <thead className="bg-slate-50 dark:bg-slate-800/90 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Фактическая должность (eBA Real)' : 'Real Görev (eBA Saha)'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Официальная должность (1С ЗУП)' : 'Resmi Görev (1C ZUP Должность)'}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{lang === 'ru' ? 'Кол-во чел.' : 'Kişi Sayısı'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Регионы' : 'Bölgeler'}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{lang === 'ru' ? 'Статус' : 'Durum'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {paginatedRolePairs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
+                      {lang === 'ru' ? 'Нет записей по фильтру.' : 'Seçilen kritere uygun görev kaydı bulunamadı.'}
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedRolePairs.map((pair) => (
+                    <tr
+                      key={pair.key}
+                      onClick={() => {
+                        setRoleSearch(pair.realRole !== '—' ? pair.realRole : pair.officialRole);
+                        setRoleViewMode('people');
+                      }}
+                      className="hover:bg-emerald-50/40 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                      title={lang === 'ru' ? 'Нажмите для просмотра списка сотрудников' : 'Bu görevdeki kişileri görmek için tıklayın'}
+                    >
+                      <td className="py-2.5 px-3 font-medium text-emerald-900 dark:text-emerald-200">{pair.realRole}</td>
+                      <td className="py-2.5 px-3 font-medium text-indigo-900 dark:text-indigo-200">{pair.officialRole}</td>
+                      <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white">
+                        {pair.count.toLocaleString('tr-TR')}
+                      </td>
+                      <td className="py-2.5 px-3 text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
+                        {pair.regionList || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        {pair.isMissingOfficial ? (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Пусто в 1С' : 'ZUP Boş'}
+                          </span>
+                        ) : pair.isSame ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Совпадает' : 'Birebir Aynı'}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Различается' : 'Farklı Ünvan'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
+              <thead className="bg-slate-50 dark:bg-slate-800/90 text-[11px] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Таб. №' : 'Sicil (eBA / ZUP)'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'ФИО' : 'Ad Soyad'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Регион / Объект' : 'Bölge / Şantiye'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Фактическая (eBA Real)' : 'Real Görev (eBA)'}</th>
+                  <th className="py-2.5 px-3 font-semibold">{lang === 'ru' ? 'Официальная (1С ЗУП)' : 'Resmi Görev (1C ZUP)'}</th>
+                  <th className="py-2.5 px-3 font-semibold text-right">{lang === 'ru' ? 'Статус' : 'Durum'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {paginatedRolePeople.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-slate-400 text-xs">
+                      {lang === 'ru' ? 'Нет записей по фильтру.' : 'Seçilen kritere uygun personel kaydı bulunamadı.'}
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedRolePeople.map(({ record: r, realRole, officialRole, isSame, isMissingOfficial }) => (
+                    <tr key={`role-${r.id}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                        <div>{r.sicil_no}</div>
+                        {r.zup_tabel_no && r.zup_tabel_no !== r.sicil_no && (
+                          <div className="text-[10px] text-slate-400">ZUP: {r.zup_tabel_no}</div>
+                        )}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-slate-900 dark:text-white">{r.name}</div>
+                        {r.kiril_name && <div className="text-[10.5px] text-slate-500">{r.kiril_name}</div>}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div>{r.region}</div>
+                        <div className="text-[10.5px] text-slate-400 truncate max-w-[160px]">{r.proje_adi}</div>
+                      </td>
+                      <td className="py-2 px-3 font-medium text-emerald-800 dark:text-emerald-300">{realRole}</td>
+                      <td className="py-2 px-3 font-medium text-indigo-800 dark:text-indigo-300">{officialRole}</td>
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {isMissingOfficial ? (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Пусто в 1С' : 'ZUP Boş'}
+                          </span>
+                        ) : isSame ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Совпадает' : 'Birebir Aynı'}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold">
+                            {lang === 'ru' ? 'Различается' : 'Farklı Ünvan'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Role Comparison Pagination */}
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>
+            {roleViewMode === 'summary'
+              ? lang === 'ru'
+                ? `Показано ${paginatedRolePairs.length} из ${roleComparison.pairs.length} пар должностей`
+                : `Toplam ${roleComparison.pairs.length.toLocaleString('tr-TR')} görev eşleşmesinden ${paginatedRolePairs.length} satır`
+              : lang === 'ru'
+                ? `Показано ${paginatedRolePeople.length} из ${roleComparison.personRows.length} сотрудников`
+                : `Toplam ${roleComparison.personRows.length.toLocaleString('tr-TR')} personelden ${paginatedRolePeople.length} satır`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={rolePage <= 1}
+              onClick={() => setRolePage((p) => Math.max(1, p - 1))}
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
+              {rolePage} / {roleTotalPages}
+            </span>
+            <button
+              type="button"
+              disabled={rolePage >= roleTotalPages}
+              onClick={() => setRolePage((p) => Math.min(roleTotalPages, p + 1))}
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       </div>
@@ -2273,6 +2864,38 @@ export default function OfficialVsRealView() {
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
               {filteredRecords.length.toLocaleString('tr-TR')} {lang === 'ru' ? 'записей' : 'Kayıt'}
             </span>
+            {(selectedFilter === 'BOTH_ACTIVE' ||
+              selectedFilter === 'ALL_REAL_ACTIVE' ||
+              selectedFilter === 'ALL_ZUP_ACTIVE' ||
+              selectedFilter === 'ONLY_REAL_ACTIVE' ||
+              selectedFilter === 'ONLY_ZUP_ACTIVE') && (
+              <button
+                type="button"
+                onClick={() => setSelectedFilter('ALL')}
+                className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-500/40 bg-emerald-100/85 text-emerald-950 dark:bg-emerald-500/25 dark:text-emerald-100 cursor-pointer"
+              >
+                {selectedFilter === 'BOTH_ACTIVE'
+                  ? lang === 'ru'
+                    ? 'В обоих (Актив)'
+                    : 'Her İkisinde Aktif'
+                  : selectedFilter === 'ALL_REAL_ACTIVE'
+                    ? lang === 'ru'
+                      ? 'Общий актив eBA (Real)'
+                      : 'Genel Aktif Real (eBA)'
+                    : selectedFilter === 'ALL_ZUP_ACTIVE'
+                      ? lang === 'ru'
+                        ? 'Общий актив 1С ЗУП'
+                        : 'Genel Aktif Resmi (1C ZUP)'
+                      : selectedFilter === 'ONLY_REAL_ACTIVE'
+                        ? lang === 'ru'
+                          ? 'Только eBA Real'
+                          : "Sadece Real'de (eBA) Aktif"
+                        : lang === 'ru'
+                          ? 'Только 1С ЗУП'
+                          : "Sadece Resmi'de (1C ZUP) Aktif"}{' '}
+                ✕
+              </button>
+            )}
             {selectedProject !== 'ALL' && (
               <button
                 type="button"
@@ -2413,9 +3036,14 @@ export default function OfficialVsRealView() {
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
                           {row.firma}
                         </div>
-                        <div className="text-[10.5px] text-slate-400 truncate max-w-[180px]">
-                          {row.gorev}
+                        <div className="text-[10.5px] text-emerald-700 dark:text-emerald-400 truncate max-w-[195px]">
+                          Real: {row.gorev || '—'}
                         </div>
+                        {row.zup_position && row.zup_position !== '—' && (
+                          <div className="text-[10.5px] text-indigo-600 dark:text-indigo-400 truncate max-w-[195px]">
+                            Resmi: {row.zup_position}
+                          </div>
+                        )}
                       </td>
 
                       {/* Employment Status (eBA vs 1C ZUP) */}

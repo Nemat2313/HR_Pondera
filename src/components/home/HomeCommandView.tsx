@@ -31,6 +31,7 @@ import {
   Clock,
   CheckCircle2,
   Info,
+  UploadCloud,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
@@ -40,6 +41,7 @@ interface HomeCommandViewProps {
   stats: StatsData | null;
   onNavigate: (pageId: string, subTabId?: string) => void;
   onOpenCommandPalette?: () => void;
+  onOpenEbaUpload?: () => void;
 }
 
 interface SubLink {
@@ -134,6 +136,7 @@ export default function HomeCommandView({
   stats,
   onNavigate,
   onOpenCommandPalette,
+  onOpenEbaUpload,
 }: HomeCommandViewProps) {
   const { user, getAuthHeaders } = useAuth();
   const { lang } = useLanguage();
@@ -1367,19 +1370,19 @@ export default function HomeCommandView({
     [pinnedIds, allLinksMap]
   );
 
-  /* Image 2 Warm-Cream Tactile Surfaces + Pondera Emerald Accents */
+  /* Pondera Brand Emerald Green Tactile Surfaces */
   const raisedCls =
-    'bg-[#FAF7F1] dark:bg-[#11192B] border border-[#E6DDD0] dark:border-slate-700/75 ' +
-    'shadow-[5px_5px_12px_rgba(162,149,128,0.20),-4px_-4px_10px_rgba(255,255,255,0.92)] ' +
+    'bg-white/95 dark:bg-[#11192B] border border-emerald-200/80 dark:border-slate-700/75 ' +
+    'shadow-[5px_5px_14px_rgba(16,185,129,0.12),-4px_-4px_10px_rgba(255,255,255,0.92)] ' +
     'dark:shadow-[0_6px_18px_rgba(0,0,0,0.40)]';
 
   const insetCls =
-    'bg-[#EFE9DD] dark:bg-[#0B1222] border border-[#DFD6C5] dark:border-slate-700/80 ' +
-    'shadow-[inset_3px_3px_6px_rgba(155,142,120,0.22),inset_-2px_-2px_6px_rgba(255,255,255,0.88)] ' +
+    'bg-emerald-50/85 dark:bg-[#0B1222] border border-emerald-200/85 dark:border-slate-700/80 ' +
+    'shadow-[inset_3px_3px_6px_rgba(16,185,129,0.12),inset_-2px_-2px_6px_rgba(255,255,255,0.88)] ' +
     'dark:shadow-[inset_2px_2px_6px_rgba(0,0,0,0.5)]';
 
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-[#F3EEE4] dark:bg-[#0B1120] transition-colors duration-200">
+    <div className="min-h-[calc(100vh-3.5rem)] bg-gradient-to-br from-emerald-100/80 via-[#E6F7EE] to-teal-50/90 dark:bg-none dark:bg-[#0B1120] transition-colors duration-200">
       <div className="max-w-[1620px] mx-auto px-3 sm:px-5 lg:px-6 py-3.5 space-y-3.5">
         {/* TOP COMPACT BAR: LEFT-ANCHORED RIGHT-FADING HERO + CENTERED FOLDING LOGO DECK + RIGHT SEARCH */}
         <div className={`${raisedCls} relative rounded-2xl px-4 py-2.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3 overflow-hidden`}>
@@ -1420,7 +1423,7 @@ export default function HomeCommandView({
                     } ${
                       isOpen || isSelected
                         ? 'w-[228px] px-2.5 gap-2 mr-1.5 bg-white dark:bg-slate-800 border-emerald-500 shadow-[6px_8px_18px_rgba(5,150,105,0.22),-3px_-3px_10px_rgba(255,255,255,0.95)] dark:shadow-[0_10px_24px_rgba(16,185,129,0.24)] -translate-y-0.5'
-                        : 'w-[50px] px-1.5 justify-center bg-[#FAF7F1] dark:bg-[#162035] border-[#E0D6C6] dark:border-slate-700 shadow-[4px_4px_10px_rgba(150,137,117,0.24),-3px_-3px_8px_rgba(255,255,255,0.92)] dark:shadow-[0_4px_12px_rgba(0,0,0,0.45)] hover:border-emerald-400'
+                        : 'w-[50px] px-1.5 justify-center bg-emerald-50/70 dark:bg-[#162035] border-emerald-200/80 dark:border-slate-700 shadow-[4px_4px_10px_rgba(16,185,129,0.14),-3px_-3px_8px_rgba(255,255,255,0.92)] dark:shadow-[0_4px_12px_rgba(0,0,0,0.45)] hover:border-emerald-400'
                     }`}
                     title={`${card.name} — ${isRu ? card.subRu : card.subTr}`}
                   >
@@ -1483,7 +1486,7 @@ export default function HomeCommandView({
             <button
               type="button"
               onClick={() => onNavigate('personnel')}
-              className="px-2.5 py-1.5 rounded-xl bg-[#F4EFE6] dark:bg-slate-800 border border-[#E2D9C9] dark:border-slate-700 hover:border-emerald-400 transition-all text-left shrink-0 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-50/85 dark:bg-slate-800 border border-emerald-200/85 dark:border-slate-700 hover:border-emerald-400 transition-all text-left shrink-0 cursor-pointer"
             >
               <div className="text-[9px] font-bold uppercase text-slate-500 leading-none">{L('Aktif', 'Штат')}</div>
               <div className="text-xs font-bold text-emerald-700 dark:text-emerald-400 font-mono leading-tight mt-0.5">
@@ -1495,7 +1498,7 @@ export default function HomeCommandView({
               <button
                 type="button"
                 onClick={onOpenCommandPalette}
-                className="px-2.5 py-2 rounded-xl text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 bg-[#FAF7F1] dark:bg-slate-800 border border-[#DFD6C5] dark:border-slate-700 hover:border-emerald-500 transition-all shrink-0 cursor-pointer"
+                className="px-2.5 py-2 rounded-xl text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 bg-white/95 dark:bg-slate-800 border border-emerald-200/85 dark:border-slate-700 hover:border-emerald-500 transition-all shrink-0 cursor-pointer"
                 title="Ctrl + K"
               >
                 Ctrl+K
@@ -1516,7 +1519,7 @@ export default function HomeCommandView({
                 key={lk.id}
                 type="button"
                 onClick={() => onNavigate(lk.pageId, lk.subTabId)}
-                className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#FAF7F1] dark:bg-slate-800/90 border border-[#E2D9C9] dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 shadow-2xs transition-all cursor-pointer truncate max-w-[230px]"
+                className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/95 dark:bg-slate-800/90 border border-emerald-200/85 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 shadow-2xs transition-all cursor-pointer truncate max-w-[230px]"
               >
                 {isRu ? lk.labelRu : lk.labelTr}
               </button>
@@ -1566,7 +1569,7 @@ export default function HomeCommandView({
                       return (
                         <div
                           key={sec.id}
-                          className="rounded-xl bg-[#F4EFE6]/85 dark:bg-slate-800/35 border border-[#E7DFD2]/90 dark:border-slate-700/60 p-2"
+                          className="rounded-xl bg-emerald-50/60 dark:bg-slate-800/35 border border-emerald-200/70 dark:border-slate-700/60 p-2"
                         >
                           {/* Section Heading */}
                           <button
@@ -1687,13 +1690,13 @@ export default function HomeCommandView({
           onClick={() => setSelectedBrandId(null)}
         >
           <div
-            className="w-full max-w-xl rounded-2xl bg-[#FAF7F1] dark:bg-[#11192B] border border-[#E0D6C6] dark:border-slate-700 shadow-[0_24px_60px_rgba(15,23,42,0.28)] overflow-hidden"
+            className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#11192B] border border-emerald-200/85 dark:border-slate-700 shadow-[0_24px_60px_rgba(15,23,42,0.28)] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="flex items-start justify-between gap-3 px-5 py-4 bg-white/80 dark:bg-slate-900/70 border-b border-[#E6DDD0] dark:border-slate-700/80">
+            <div className="flex items-start justify-between gap-3 px-5 py-4 bg-emerald-50/70 dark:bg-slate-900/70 border-b border-emerald-200/70 dark:border-slate-700/80">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-12 h-12 rounded-2xl bg-white dark:bg-slate-800 border border-[#E6DDD0] dark:border-slate-700 shadow-sm flex items-center justify-center shrink-0 p-1.5">
+                <div className="w-12 h-12 rounded-2xl bg-white dark:bg-slate-800 border border-emerald-200/80 dark:border-slate-700 shadow-sm flex items-center justify-center shrink-0 p-1.5">
                   {selectedBrand.customLogo ? (
                     selectedBrand.customLogo
                   ) : (
@@ -1764,27 +1767,42 @@ export default function HomeCommandView({
             </div>
 
             {/* Modal Footer: Close + Optional Direct Jump to Related Module */}
-            <div className="flex items-center justify-between gap-2 px-5 py-3.5 bg-[#F4EFE6] dark:bg-slate-900/70 border-t border-[#E6DDD0] dark:border-slate-700/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 bg-emerald-50/70 dark:bg-slate-900/70 border-t border-emerald-200/70 dark:border-slate-700/80">
               <button
                 type="button"
                 onClick={() => setSelectedBrandId(null)}
-                className="px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-[#DFD6C5] dark:border-slate-700 hover:border-slate-400 transition-colors cursor-pointer"
+                className="px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-emerald-200/80 dark:border-slate-700 hover:border-slate-400 transition-colors cursor-pointer"
               >
                 {L('Kapat', 'Закрыть')}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const targetPage = selectedBrand.pageId;
-                  const targetSubTab = selectedBrand.subTabId;
-                  setSelectedBrandId(null);
-                  onNavigate(targetPage, targetSubTab);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm transition-colors cursor-pointer"
-              >
-                <span>{isRu ? selectedBrand.ctaLabelRu : selectedBrand.ctaLabelTr}</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedBrand.id === 'eba' && onOpenEbaUpload && !isIdariOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedBrandId(null);
+                      onOpenEbaUpload();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold text-emerald-950 dark:text-emerald-100 bg-emerald-100 hover:bg-emerald-200/90 dark:bg-emerald-500/25 dark:hover:bg-emerald-500/35 border border-emerald-300 dark:border-emerald-500/40 shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+                    <span>{L('eBA Verileri Excel ile Yükle', 'Загрузить Excel данные eBA')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetPage = selectedBrand.pageId;
+                    const targetSubTab = selectedBrand.subTabId;
+                    setSelectedBrandId(null);
+                    onNavigate(targetPage, targetSubTab);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm transition-colors cursor-pointer"
+                >
+                  <span>{isRu ? selectedBrand.ctaLabelRu : selectedBrand.ctaLabelTr}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
