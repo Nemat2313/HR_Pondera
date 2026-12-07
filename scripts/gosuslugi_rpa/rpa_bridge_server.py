@@ -469,6 +469,7 @@ class RPAState:
     active_worker_code = None
     active_worker_name = None
     completed_codes = []
+    draft_codes = []
     error_codes = []
     submissions = load_saved_applications()
     last_json_status_sync_ts = 0.0
@@ -603,6 +604,7 @@ class RPAState:
         cls.active_worker_code = None
         cls.active_worker_name = None
         cls.completed_codes = []
+        cls.draft_codes = []
         cls.error_codes = []
         cls.mvd_cooldown_until = 0.0
         cls.mvd_cooldown_message = None
@@ -833,8 +835,10 @@ def auto_update_scripts_from_server():
                     for member in zf.namelist():
                         base_name = os.path.basename(member)
                         if base_name in (
+                            "company_guard.py",
                             "gosuslugi_vks_robot.py",
                             "gosuslugi_dismissal_robot.py",
+                            "gosuslugi_registration_robot.py",
                             "gosuslugi_status_checker.py",
                             "rpa_bridge_server.py",
                             "START_PONDERA_RPA_BRIDGE.bat",
@@ -1088,7 +1092,18 @@ def run_robot_worker(
                         RPAState.waiting_for_manual = False
                         RPAState.manual_message = None
 
-                if "SUCCESS: Notification submitted" in clean_line or "SUCCESS: Status checked" in clean_line:
+                if "SUCCESS: Draft saved" in clean_line:
+                    if not RPAState.is_paused:
+                        RPAState.waiting_for_manual = False
+                        RPAState.manual_message = None
+                    RPAState.success += 1
+                    RPAState.processed += 1
+                    if RPAState.active_worker_code:
+                        if RPAState.active_worker_code in RPAState.error_codes:
+                            RPAState.error_codes.remove(RPAState.active_worker_code)
+                        if RPAState.active_worker_code not in RPAState.draft_codes:
+                            RPAState.draft_codes.append(RPAState.active_worker_code)
+                elif "SUCCESS: Notification submitted" in clean_line or "SUCCESS: Status checked" in clean_line:
                     if not RPAState.is_paused:
                         RPAState.waiting_for_manual = False
                         RPAState.manual_message = None
@@ -1226,6 +1241,7 @@ class RPABridgeHandler(BaseHTTPRequestHandler):
                 "active_worker_code": RPAState.active_worker_code,
                 "active_worker_name": RPAState.active_worker_name,
                 "completed_codes": RPAState.completed_codes,
+                "draft_codes": RPAState.draft_codes,
                 "error_codes": RPAState.error_codes,
                 "submissions": RPAState.submissions,
                 "logs": RPAState.logs[-60:],

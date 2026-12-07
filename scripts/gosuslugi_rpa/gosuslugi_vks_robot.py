@@ -49,9 +49,18 @@ except ImportError:
     logger.error("Playwright is not installed! Run: pip install playwright")
     sys.exit(1)
 
+if CURRENT_DIR not in sys.path:
+    sys.path.insert(0, CURRENT_DIR)
+from company_guard import (
+    WrongCompanyAccountError,
+    verify_gosuslugi_header_company,
+    verify_verno_screen_company,
+)
+
 
 DEFAULT_CONFIG = {
     "FORM_URL": "https://www.gosuslugi.ru/600585/1/form",
+    "EXPECTED_COMPANY_NAME": 'ООО "ПОНДЕРА-ИНДУСТРИ"',
     "COMPANY_ADDRESS": "",
     "TYPE_COMPANY": "Российская коммерческая организация",
     "OKVED_CODE": "41.20",
@@ -1762,6 +1771,9 @@ class GosuslugiVksBot:
             return self._execute_vks_notification_attempt(
                 row, full_name, code, last_name, first_name, middle_name, form_attempt=1
             )
+        except WrongCompanyAccountError:
+            # Never retry when active Gosuslugi corporate account mismatches employee's company
+            raise
         except InsufficientPermissionsError:
             # Never retry when the Gosuslugi account lacks authority ('У вас недостаточно полномочий для отправки уведомлений')
             raise
@@ -1785,6 +1797,8 @@ class GosuslugiVksBot:
                     return self._execute_vks_notification_attempt(
                         row, full_name, code, last_name, first_name, middle_name, form_attempt=1
                     )
+                except WrongCompanyAccountError:
+                    raise
                 except MvdDataNotFoundError:
                     self.register_worker_mvd_not_found(row)
                     raise
@@ -1827,6 +1841,8 @@ class GosuslugiVksBot:
                     return self._execute_vks_notification_attempt(
                         row, full_name, code, last_name, first_name, middle_name, form_attempt=2
                     )
+                except WrongCompanyAccountError:
+                    raise
                 except InsufficientPermissionsError:
                     raise
                 except MvdDataNotFoundError:
@@ -1987,6 +2003,9 @@ class GosuslugiVksBot:
                         )
 
         self.check_and_handle_error_modal()
+
+        # Check #1: Verify active Gosuslugi corporate cabinet in top-right header (and block 'Войти как' / 'Частное лицо')
+        verify_gosuslugi_header_company(self.page, self.cfg, row, logger=logger)
 
         # Steps 2 & 3 Unified State-Machine:
         # 1) If Drafts Modal ('Уведомления о трудовой деятельности иностранцев' / 'Выберите черновик') is open:
@@ -2234,11 +2253,15 @@ class GosuslugiVksBot:
             try:
                 verno_btn = self.page.locator("button:has-text('Верно'):visible, span:has-text('Верно'):visible").first
                 if verno_btn.count() > 0 and verno_btn.is_visible():
+                    # Check #2: Verify auto-filled organization details BEFORE clicking 'Верно'
+                    verify_verno_screen_company(self.page, self.cfg, self.current_row, logger=logger)
                     verno_clicks += 1
                     logger.info(f"Step 5 Poll: Clicking 'Верно' (screen {verno_clicks})...")
                     verno_btn.click()
                     self.page.wait_for_timeout(1400)
                     continue
+            except WrongCompanyAccountError:
+                raise
             except Exception:
                 pass
 
@@ -5747,6 +5770,13 @@ def main():
                         )
                     logger.error(f"MVD_OUTAGE_STOP: {outage_msg}")
                     break
+            except WrongCompanyAccountError as comp_ex:
+                fail_count += 1
+                logger.error(f"FATAL_STOP: {comp_ex}")
+                if args.excel and row_idx is not None and os.path.exists(args.excel):
+                    mark_row_completed(args.excel, row_idx, False, str(comp_ex))
+                logger.error("=== ОСТАНОВКА РОБОТА (КОНТРОЛЬ КОМПАНИИ): Активный кабинет Госуслуг не совпадает с компанией сотрудника ===")
+                break
             except InsufficientPermissionsError as perm_ex:
                 fail_count += 1
                 logger.error(f"Error processing {record.get('Фамилия')} {record.get('Имя')}: {perm_ex}")
@@ -5789,6 +5819,10 @@ def main():
                                 mark_row_completed(args.excel, row_idx, True)
                         else:
                             fail_count += 1
+                    except WrongCompanyAccountError as comp_ex2:
+                        fail_count += 1
+                        logger.error(f"FATAL_STOP: {comp_ex2}")
+                        break
                     except MvdDataNotFoundError:
                         mvd_not_found_count += 1
                         logger.warning(

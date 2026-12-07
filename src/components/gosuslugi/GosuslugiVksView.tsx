@@ -1103,6 +1103,17 @@ export default function GosuslugiVksView({
     '626150, обл. Тюменская, г. Тобольск, тер. Восточный промышленный район, кв-л. 5-й'
   );
   const [postalCode, setPostalCode] = useState('626150');
+  const [expectedCompanyName, setExpectedCompanyName] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('pondera_gosuslugi_expected_company') || 'ООО "ПОНДЕРА-ИНДУСТРИ"';
+    }
+    return 'ООО "ПОНДЕРА-ИНДУСТРИ"';
+  });
+  useEffect(() => {
+    if (typeof window !== 'undefined' && expectedCompanyName.trim()) {
+      localStorage.setItem('pondera_gosuslugi_expected_company', expectedCompanyName.trim());
+    }
+  }, [expectedCompanyName]);
   const [ufmsDept] = useState('ОТДЕЛ ВНЕШНЕЙ ТРУДОВОЙ МИГРАЦИИ УВМ ГУ МВД РОССИИ ПО Г. МОСКВЕ');
   const [showConfigPanel, setShowConfigPanel] = useState(false);
   const [showAgentGuide, setShowAgentGuide] = useState(false);
@@ -3822,6 +3833,7 @@ export default function GosuslugiVksView({
         sheet: 'Sheet1',
         records: buildPayloadRecords(recordsToSend),
         config: {
+          EXPECTED_COMPANY_NAME: expectedCompanyName.trim() || 'ООО "ПОНДЕРА-ИНДУСТРИ"',
           WORK_ADDRESS: workAddress,
           WORK_POSTAL_CODE: postalCode,
           UFMS_DEPARTMENT: ufmsDept,
@@ -5173,6 +5185,21 @@ export default function GosuslugiVksView({
                   value={workAddress}
                   onChange={(e) => setWorkAddress(e.target.value)}
                   className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="md:w-72">
+                <label className="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mb-1 flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {lang === 'ru'
+                    ? 'Организация (Контроль Госуслуг)'
+                    : 'Resmi Şirket (Gosuslugi Kontrolü)'}
+                </label>
+                <input
+                  type="text"
+                  value={expectedCompanyName}
+                  onChange={(e) => setExpectedCompanyName(e.target.value)}
+                  placeholder='ООО "ПОНДЕРА-ИНДУСТРИ"'
+                  className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-slate-900 dark:text-white"
                 />
               </div>
               <div className="md:w-88 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-300">

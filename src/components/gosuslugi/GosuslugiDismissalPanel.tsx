@@ -389,6 +389,17 @@ export default function GosuslugiDismissalPanel({
   const [defaultVoluntary, setDefaultVoluntary] = useState('Да');
   const [deleteOldDrafts, setDeleteOldDrafts] = useState(true);
   const [maxScreenWaitSec, setMaxScreenWaitSec] = useState(120);
+  const [expectedCompanyName, setExpectedCompanyName] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('pondera_gosuslugi_expected_company') || 'ООО "ПОНДЕРА-ИНДУСТРИ"';
+    }
+    return 'ООО "ПОНДЕРА-ИНДУСТРИ"';
+  });
+  useEffect(() => {
+    if (typeof window !== 'undefined' && expectedCompanyName.trim()) {
+      localStorage.setItem('pondera_gosuslugi_expected_company', expectedCompanyName.trim());
+    }
+  }, [expectedCompanyName]);
   const [showConfigPanel, setShowConfigPanel] = useState(false);
 
   const [workers, setWorkers] = useState<GosuslugiDismissalWorkerRecord[]>([]);
@@ -1447,6 +1458,7 @@ export default function GosuslugiDismissalPanel({
           sheet: 'Sheet1',
           records: payloadRecords,
           config: {
+            EXPECTED_COMPANY_NAME: expectedCompanyName.trim() || 'ООО "ПОНДЕРА-ИНДУСТРИ"',
             PATENT_REGION: patentRegion,
             PATENT_REGION_FULL: patentRegionFull,
             WORK_ADDRESS: workAddress,
@@ -2085,9 +2097,39 @@ export default function GosuslugiDismissalPanel({
           </div>
         </div>
 
+        {/* Fatal Stop / Company Guard Alert Banner */}
+        {bridgeStatus.fatal_error && (
+          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-400 dark:border-rose-700 text-rose-900 dark:text-rose-100 flex items-start gap-2.5 text-xs">
+            <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-rose-800 dark:text-rose-200 mb-0.5">
+                {lang === 'ru'
+                  ? 'Остановка безопасности робота Госуслуг'
+                  : 'Gosuslugi Robot Güvenlik Durdurması'}
+              </div>
+              <div className="font-medium leading-relaxed">{bridgeStatus.fatal_error}</div>
+            </div>
+          </div>
+        )}
+
         {/* Collapsible Dismissal Form Settings (Powerise 600585/1 Parameters) */}
         {showConfigPanel && (
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs animate-in fade-in duration-150">
+            <div className="md:col-span-3">
+              <label className="block font-bold text-emerald-700 dark:text-emerald-400 mb-1 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {lang === 'ru'
+                  ? 'Ожидаемая организация в Госуслугах (Проверка шапки и экрана «Верно»)'
+                  : 'Beklenen Resmi Şirket (Gosuslugi Üst Bilgi ve «Верно» Ekran Kontrolü)'}
+              </label>
+              <input
+                type="text"
+                value={expectedCompanyName}
+                onChange={(e) => setExpectedCompanyName(e.target.value)}
+                placeholder='ООО "ПОНДЕРА-ИНДУСТРИ"'
+                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-slate-900 dark:text-white font-semibold"
+              />
+            </div>
             <div className="md:col-span-3 flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-800/60 text-[11px] text-indigo-900 dark:text-indigo-200">
               <span>
                 {lang === 'ru'

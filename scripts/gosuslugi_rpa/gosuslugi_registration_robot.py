@@ -33,6 +33,14 @@ CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 PAUSE_SIGNAL_FILE = os.path.join(CURRENT_DIR, "rpa_pause.signal")
 GOSUSLUGI_REG_URL = "https://www.gosuslugi.ru/600380/1/form"
 
+if CURRENT_DIR not in sys.path:
+    sys.path.insert(0, CURRENT_DIR)
+from company_guard import (
+    WrongCompanyAccountError,
+    verify_gosuslugi_header_company,
+    verify_verno_screen_company,
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -43,6 +51,7 @@ logger = logging.getLogger("PonderaRegRPA")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "CHROME_CDP_URL": "http://localhost:9222",
+    "EXPECTED_COMPANY_NAME": 'ООО "ПОНДЕРА-ИНДУСТРИ"',
     "REG_ADDRESS": "188471, обл. Ленинградская, р-н. Кингисеппский, п. Усть-Луга, кв-л. Краколье, соор. 1",
     "PREV_REG_ADDRESS": "",
     "VISIT_PURPOSE": "Работа по найму",
@@ -498,6 +507,9 @@ class GosuslugiRegistrationRobot:
         self.page.wait_for_timeout(1500)
         self.check_mvd_unavailable_and_pause()
 
+        # Check #1: Verify active Gosuslugi corporate cabinet in top-right header (and block 'Войти как' / 'Частное лицо')
+        verify_gosuslugi_header_company(self.page, self.cfg, row, logger=logger)
+
         # Wait up to 15s for either Draft Modal OR 'Начать' OR first question screen to render
         for _init_w in range(30):
             self.wait_if_paused()
@@ -624,6 +636,8 @@ class GosuslugiRegistrationRobot:
 
             # 8) Host / Company confirmation screens (ANY 'Проверьте ...' screen except legal address -> 'Верно')
             if "проверьте" in h_low and "юридический адрес" not in h_low:
+                # Check #2: Verify auto-filled organization details BEFORE clicking 'Верно'
+                verify_verno_screen_company(self.page, self.cfg, row, logger=logger)
                 if self.click_text_button(["Верно", "Продолжить"]):
                     continue
 
@@ -898,6 +912,11 @@ class GosuslugiRegistrationRobot:
                         ok_cnt += 1
                     else:
                         err_cnt += 1
+                except WrongCompanyAccountError as comp_ex:
+                    err_cnt += 1
+                    logger.error(f"FATAL_STOP: {comp_ex}")
+                    logger.error("=== ОСТАНОВКА РОБОТА (КОНТРОЛЬ КОМПАНИИ): Активный кабинет Госуслуг не совпадает с компанией сотрудника ===")
+                    break
                 except Exception as e:
                     err_cnt += 1
                     logger.error(f"Registration error for record #{idx}: {e}")

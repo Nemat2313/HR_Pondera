@@ -40,6 +40,7 @@ interface BridgeStatus {
   processed: number;
   success: number;
   errors: number;
+  fatal_error?: string | null;
   logs: Array<{ time: string; text: string }>;
 }
 
@@ -193,6 +194,15 @@ export default function GosuslugiRegistrationPanel({
     if (typeof window === 'undefined') return 'C:\\Pondera_Registre\\Firma';
     return localStorage.getItem('pondera_reg_comp_dir') || 'C:\\Pondera_Registre\\Firma';
   });
+  const [expectedCompanyName, setExpectedCompanyName] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'ООО "ПОНДЕРА-ИНДУСТРИ"';
+    return localStorage.getItem('pondera_gosuslugi_expected_company') || 'ООО "ПОНДЕРА-ИНДУСТРИ"';
+  });
+  useEffect(() => {
+    if (typeof window !== 'undefined' && expectedCompanyName.trim()) {
+      localStorage.setItem('pondera_gosuslugi_expected_company', expectedCompanyName.trim());
+    }
+  }, [expectedCompanyName]);
   const [regAddress, setRegAddress] = useState<string>(() => {
     if (typeof window === 'undefined') {
       return '188471, обл. Ленинградская, р-н. Кингисеппский, п. Усть-Луга, кв-л. Краколье, соор. 1';
@@ -590,6 +600,7 @@ export default function GosuslugiRegistrationPanel({
           mode: 'registration',
           records,
           config: {
+            EXPECTED_COMPANY_NAME: expectedCompanyName.trim() || 'ООО "ПОНДЕРА-ИНДУСТРИ"',
             REG_ADDRESS: regAddress,
             PREV_REG_ADDRESS: prevRegAddress || regAddress,
             EMPLOYEE_DOCS_DIR: employeeDocsDir,
@@ -766,7 +777,31 @@ export default function GosuslugiRegistrationPanel({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
+        {bridgeStatus.fatal_error && (
+          <div className="mb-3 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border-2 border-rose-400 dark:border-rose-700 text-rose-900 dark:text-rose-100 flex items-start gap-2 text-xs">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-rose-800 dark:text-rose-200">
+                Gosuslugi Robot Güvenlik Durdurması
+              </div>
+              <div className="font-medium">{bridgeStatus.fatal_error}</div>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div>
+            <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
+              Resmi Şirket (Gosuslugi Kontrolü)
+            </label>
+            <input
+              type="text"
+              value={expectedCompanyName}
+              onChange={(e) => setExpectedCompanyName(e.target.value)}
+              placeholder='ООО "ПОНДЕРА-ИНДУСТРИ"'
+              className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950 border border-emerald-300 dark:border-emerald-700 rounded-xl text-slate-900 dark:text-slate-100"
+            />
+          </div>
           <div>
             <label className="block text-[11px] text-slate-600 dark:text-slate-300 mb-1">
               Personel Evrakları (Dosyalar)

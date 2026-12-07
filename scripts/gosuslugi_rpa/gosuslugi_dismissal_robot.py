@@ -46,8 +46,18 @@ except ImportError:
 MANUAL_CONTINUE_SIGNAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "manual_continue.signal")
 PAUSE_SIGNAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rpa_pause.signal")
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from company_guard import (
+    WrongCompanyAccountError,
+    verify_gosuslugi_header_company,
+    verify_verno_screen_company,
+)
+
 DEFAULT_CONFIG = {
     "FORM_URL": "https://www.gosuslugi.ru/600585/1/form",
+    "EXPECTED_COMPANY_NAME": 'ООО "ПОНДЕРА-ИНДУСТРИ"',
     "TYPE_COMPANY": "Юридическое лицо",
     "OKVED_TEXT": "Строительство жилых и нежилых зданий",
     "OKVED_CODE": "41.20",
@@ -61,6 +71,7 @@ DEFAULT_CONFIG = {
     "TIMEOUT_MS": 120000,
     "MAX_SCREEN_WAIT_SEC": 180,
     "DELETE_OLD_DRAFTS": True,
+    "DRAFT_ONLY_MODE": False,
     "ACTION_DELAY_SEC": 0.5,
 }
 
@@ -2247,6 +2258,13 @@ class GosuslugiDismissalBot:
                 "a.button:has-text('Отправить'):not(:has-text('ещё раз')):visible"
             )
             if ready_to_send_heading.count() > 0 or submit_candidates.count() > 0:
+                if bool(self.cfg.get("DRAFT_ONLY_MODE", False)):
+                    logger.info(
+                        ">>> DRAFT_ONLY_MODE (ТЕСТ / ЧЕРНОВИК): Достигнут финальный экран 'Уведомление готово к отправке'. "
+                        "Кнопка 'Отправить' НЕ нажата — черновик сохранён в Госуслугах, переходим к следующему сотруднику! <<<"
+                    )
+                    self.page.wait_for_timeout(1500)
+                    return True
                 logger.info("Step 13: 'Уведомление готово к отправке' detected — clicking 'Отправить'...")
                 self.click_otpravit_bulletproof()
                 self.page.wait_for_timeout(2500)
@@ -2645,6 +2663,9 @@ class GosuslugiDismissalBot:
         self.page.wait_for_timeout(1500)
         self.check_and_handle_error_modal()
 
+        # Check #1: Verify active Gosuslugi corporate cabinet in top-right header (and block 'Войти как' / 'Частное лицо')
+        verify_gosuslugi_header_company(self.page, self.cfg, row, logger=logger)
+
         # Steps 2 & 3a Unified State-Machine Polling Loop:
         # Handles Drafts Modal ('Начать заново' / 'Создать заявление' + automatic old draft deletion if limit reached),
         # 'Начать' landing screen, and 'О расторжении договора' option button. Never advances until 'О расторжении договора' is clicked!
@@ -2987,12 +3008,16 @@ class GosuslugiDismissalBot:
                     "span:has-text('Верно'):visible"
                 ).first
                 if verno_btn.count() > 0 and verno_btn.is_visible():
+                    # Check #2: Verify auto-filled organization details BEFORE clicking 'Верно'
+                    verify_verno_screen_company(self.page, self.cfg, self.current_row, logger=logger)
                     verno_clicks += 1
                     logger.info(f"Step 5: Clicking 'Верно' (screen {verno_clicks})...")
                     verno_btn.click()
                     spinner_ticks = 0
                     self.page.wait_for_timeout(1500)
                     continue
+            except WrongCompanyAccountError:
+                raise
             except Exception:
                 pass
 
@@ -3861,6 +3886,13 @@ class GosuslugiDismissalBot:
             row_mvd_dept = str(self.cfg.get("UFMS_DEPARTMENT") or "").strip()
         self.complete_mvd_and_submit_flow(target_dept_override=row_mvd_dept)
 
+        if bool(self.cfg.get("DRAFT_ONLY_MODE", False)):
+            logger.info(
+                f"DRAFT_ONLY_MODE: Черновик для {full_name} оставлен на финальном шаге (без отправки в МВД)."
+            )
+            logger.info(f"SUCCESS: Draft saved (not submitted) for {full_name}!")
+            return True
+
         # Step 14: Personal Cabinet & PDF Receipt Archiving
         self.download_and_rename_receipt_pdf(row)
 
@@ -4045,6 +4077,13 @@ def main():
                     fail_count += 1
                     if args.excel and row_idx is not None:
                         mark_row_completed(args.excel, row_idx, False, "Submission failed")
+            except WrongCompanyAccountError as comp_ex:
+                fail_count += 1
+                logger.error(f"FATAL_STOP: {comp_ex}")
+                if args.excel and row_idx is not None:
+                    mark_row_completed(args.excel, row_idx, False, str(comp_ex))
+                logger.error("=== ОСТАНОВКА РОБОТА (КОНТРОЛЬ КОМПАНИИ): Активный кабинет Госуслуг не совпадает с компанией сотрудника ===")
+                break
             except InsufficientPermissionsError as perm_ex:
                 fail_count += 1
                 logger.error(f"Error processing {record.get('Фамилия')}: {perm_ex}")
@@ -4062,6 +4101,10 @@ def main():
                             if args.excel and row_idx is not None:
                                 mark_row_completed(args.excel, row_idx, True)
                             continue
+                    except WrongCompanyAccountError as comp_ex2:
+                        fail_count += 1
+                        logger.error(f"FATAL_STOP: {comp_ex2}")
+                        break
                     except InsufficientPermissionsError as perm_ex2:
                         fail_count += 1
                         logger.error(f"Error processing {record.get('Фамилия')}: {perm_ex2}")
