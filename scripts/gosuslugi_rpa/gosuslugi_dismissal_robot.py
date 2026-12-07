@@ -127,6 +127,18 @@ class GosuslugiDismissalBot:
         - At least one target selector (`expected_selectors`) is visible and interactive (width > 10, height > 10)
         Then pauses briefly (`settle_ms`) so Angular binds inputs before the robot types.
         """
+        # Strip any Playwright-only pseudo-selectors so document.querySelectorAll never fails silently
+        def _clean_css(s: str) -> str:
+            if not s:
+                return ""
+            return ", ".join(
+                p.replace(":visible", "").strip()
+                for p in s.split(",")
+                if p.strip() and ":has-text(" not in p and ":text(" not in p
+            )
+
+        expected_selectors = _clean_css(expected_selectors)
+        gone_selectors = _clean_css(gone_selectors)
         ticks = max(4, int(timeout_sec * 4))
         for tick in range(ticks):
             if os.path.exists(PAUSE_SIGNAL_FILE):
@@ -434,6 +446,9 @@ class GosuslugiDismissalBot:
 
         try:
             mvd_warning = self.page.locator(
+                "h1:has-text('Данные не найдены в базе МВД'):visible, "
+                "h2:has-text('Данные не найдены в базе МВД'):visible, "
+                "h3:has-text('Данные не найдены в базе МВД'):visible, "
                 "div:has-text('Данные не найдены в базе МВД'):visible, "
                 "p:has-text('МВД может отказать'):visible, "
                 "span:has-text('Данные не найдены в базе МВД'):visible"
@@ -441,11 +456,11 @@ class GosuslugiDismissalBot:
             if mvd_warning.count() > 0 and mvd_warning.first.is_visible():
                 logger.warning("Detected MVD warning modal ('Данные не найдены в базе МВД'). Continuing anyway...")
                 cont_btn = self.page.locator(
-                    "button:has-text('Продолжить'), button:has-text('Все равно продолжить'), button:has-text('Продолжить без проверки')"
+                    "button:has-text('Продолжить'):visible, button:has-text('Все равно продолжить'):visible, button:has-text('Продолжить без проверки'):visible"
                 ).first
                 if cont_btn.count() > 0 and cont_btn.is_visible():
                     cont_btn.click()
-                    self.page.wait_for_timeout(2000)
+                    self.page.wait_for_timeout(1500)
                     handled = True
         except Exception:
             pass
@@ -567,38 +582,80 @@ class GosuslugiDismissalBot:
         next_expected_selectors: str,
         current_gone_selectors: str,
         max_repair_attempts: int = 3,
-        transition_timeout_sec: int = 15,
+        transition_timeout_sec: int = 12,
     ) -> bool:
         """
-        Strict VKS-style Step Gate & Auto-Repair Loop:
-        1) Runs `fill_fn(attempt)` to populate (or repair) all fields on the current page.
-        2) Waits for Angular validation, then checks BOTH:
-           - 'Продолжить' button is ENABLED (blue, clickable)
-           - ZERO visible red validation errors (e.g. 'Обязательно для заполнения')
-        3) If 'Продолжить' is disabled OR any field has an error, logs the exact problematic field(s)
-           and IMMEDIATELY re-runs `fill_fn(attempt)` (up to `max_repair_attempts` times).
-        4) Only clicks 'Продолжить' when enabled, then verifies the current page actually transitioned
-           to the next step (`current_gone_selectors` disappeared or `next_expected_selectors` appeared).
-        5) NEVER marches into the next step while still stuck on the current page!
+        Fast & Strict Step Gate + Auto-Repair Loop:
+        1) Runs `fill_fn(attempt)` to fill (or repair) all fields on the current page.
+        2) Immediately checks if 'Продолжить' is enabled (blue) and zero red validation errors exist.
+           - If ready -> clicks 'Продолжить' right away (no wasted delay!) and waits ~0.3-1s until
+             the current page's pure-CSS `current_gone_selectors` disappear.
+           - If disabled or has a red error (e.g. 'Гражданство: Обязательно для заполнения') ->
+             re-runs `fill_fn(attempt)` up to `max_repair_attempts` times instead of advancing blindly!
+        3) NEVER re-fills if the page already left the current step (e.g. transitioned to MVD warning modal).
         """
+        # Strip any Playwright-only pseudo-selectors so document.querySelectorAll NEVER throws SyntaxError!
+        def _to_pure_css(sel: str) -> str:
+            if not sel:
+                return ""
+            parts = []
+            for p in sel.split(","):
+                c = p.replace(":visible", "").strip()
+                if ":has-text(" in c or ":text(" in c:
+                    continue
+                if c:
+                    parts.append(c)
+            return ", ".join(parts)
+
+        pure_gone = _to_pure_css(current_gone_selectors)
+        pure_next = _to_pure_css(next_expected_selectors)
+
+        def _is_still_on_current_step() -> bool:
+            if not pure_gone:
+                return False
+            try:
+                return bool(
+                    self.page.evaluate(
+                        """(sel) => {
+                            const els = document.querySelectorAll(sel);
+                            for (const el of els) {
+                                const r = el.getBoundingClientRect();
+                                if (r.width > 5 && r.height > 5) {
+                                    const st = window.getComputedStyle(el);
+                                    if (st.display !== 'none' && st.visibility !== 'hidden') return true;
+                                }
+                            }
+                            return false;
+                        }""",
+                        pure_gone,
+                    )
+                )
+            except Exception:
+                return False
+
         last_err_summary = ""
         for attempt in range(1, max_repair_attempts + 1):
             self.check_and_handle_error_modal()
+
+            # If the page ALREADY left this step (e.g. modal dismissed to next screen), finish immediately!
+            if attempt > 1 and not _is_still_on_current_step():
+                return True
+
             if attempt > 1:
                 logger.warning(
                     f"🔁 [{step_name}] Авто-исправление (Попытка {attempt}/{max_repair_attempts}): "
-                    f"повторно заполняем поля страницы ({last_err_summary or 'кнопка «Продолжить» была неактивна'})..."
+                    f"повторно заполняем поля ({last_err_summary or 'кнопка «Продолжить» была неактивна'})..."
                 )
                 try:
                     self.page.evaluate("() => window.scrollTo(0, 0)")
                 except Exception:
                     pass
-                self.page.wait_for_timeout(450)
+                self.page.wait_for_timeout(300)
 
             # 1) Populate / repair all fields on this page
             fill_fn(attempt)
 
-            # 2) Blur active input so Angular runs final field validation & activates 'Продолжить'
+            # 2) Blur active input so Angular validates immediately
             try:
                 self.page.evaluate(
                     "() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }"
@@ -606,22 +663,21 @@ class GosuslugiDismissalBot:
             except Exception:
                 pass
 
-            # Wait up to 2.5s for 'Продолжить' to turn blue
+            # Quick check (up to 1.5s) for 'Продолжить' to become enabled (blue)
             continue_ready = False
-            for _chk in range(10):
-                self.page.wait_for_timeout(250)
-                self.check_and_handle_error_modal()
+            for _chk in range(8):
                 if self._is_continue_ready_js():
                     continue_ready = True
                     break
+                self.page.wait_for_timeout(200)
+                self.check_and_handle_error_modal()
 
             val_errors = self._collect_step_validation_errors()
 
             if not continue_ready or val_errors:
                 last_err_summary = "; ".join(val_errors) if val_errors else "кнопка «Продолжить» неактивна (серая)"
                 logger.warning(
-                    f"⚠️ [{step_name}] Проверка перед переходом не пройдена "
-                    f"(Попытка {attempt}/{max_repair_attempts}): {last_err_summary}"
+                    f"⚠️ [{step_name}] Проверка не пройдена (Попытка {attempt}/{max_repair_attempts}): {last_err_summary}"
                 )
                 if attempt < max_repair_attempts:
                     continue
@@ -632,30 +688,46 @@ class GosuslugiDismissalBot:
                 logger.error(err_msg)
                 raise RuntimeError(err_msg)
 
-            # 3) All fields valid & 'Продолжить' is active (blue) -> click and verify page transition!
-            logger.info(f"✅ [{step_name}] Все поля заполнены, кнопка «Продолжить» активна -> переходим дальше...")
-            for _click_try in range(2):
-                self._click_continue_js_and_mouse()
-                if self.wait_for_page_stable(
-                    expected_selectors=next_expected_selectors,
-                    gone_selectors=current_gone_selectors,
-                    step_label=f"{step_name} -> переход",
-                    timeout_sec=transition_timeout_sec,
-                    settle_ms=350,
-                ):
-                    return True
+            # 3) Click 'Продолжить' and poll fast (every 200ms) until current step disappears & loader stops!
+            logger.info(f"✅ [{step_name}] Поля готовы, нажимаем «Продолжить»...")
+            self._click_continue_js_and_mouse()
+            ticks = max(10, int(transition_timeout_sec * 5))
+            for _t in range(ticks):
+                self.page.wait_for_timeout(200)
                 self.check_and_handle_error_modal()
-                # Check if current page is already gone (e.g. Gosuslugi jumped to an intermediate screen)
-                try:
-                    if current_gone_selectors and self.page.locator(current_gone_selectors).count() == 0:
+                if not _is_still_on_current_step():
+                    # Wait briefly if a loader spinner is still active
+                    loader_active = False
+                    try:
+                        loader_active = bool(
+                            self.page.evaluate(
+                                """() => {
+                                    const ls = document.querySelectorAll('button.loader, lib-spinner, .epgu-loader');
+                                    for (const l of ls) {
+                                        const r = l.getBoundingClientRect();
+                                        if (r.width > 5 && r.height > 5) return true;
+                                    }
+                                    return ((document.body && document.body.innerText) || '').includes('Это может занять несколько секунд');
+                                }"""
+                            )
+                        )
+                    except Exception:
+                        pass
+                    if not loader_active:
+                        self.page.wait_for_timeout(250)
                         return True
-                except Exception:
-                    pass
-                # If clicking triggered a new validation error on the current page, break to repair loop!
-                post_errors = self._collect_step_validation_errors()
-                if post_errors or not self._is_continue_ready_js():
-                    last_err_summary = "; ".join(post_errors) if post_errors else "форма осталась на текущем шаге"
-                    break
+                else:
+                    # If we're still on the current step and a new validation error popped up, break immediately to repair!
+                    post_errors = self._collect_step_validation_errors()
+                    if post_errors:
+                        last_err_summary = "; ".join(post_errors)
+                        break
+
+            # Still on current step after timeout -> try repair on next attempt
+            if not _is_still_on_current_step():
+                return True
+            if not last_err_summary:
+                last_err_summary = "форма осталась на текущем шаге"
 
         err_msg = (
             f"Ошибка [{step_name}]: Страница не перешла к следующему шагу после {max_repair_attempts} попыток "
