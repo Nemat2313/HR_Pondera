@@ -318,6 +318,26 @@ def get_row_iterator(file_path):
 def build_database():
     start_time = time.time()
 
+    # Pre-flight validation BEFORE touching or clearing personnel table:
+    # Reject accidental uploads of 1C ZUP files or non-eBA sheets into the eBA Personnel uploader!
+    first_row_iter = get_row_iterator(EXCEL_PATH)
+    first_row = next(first_row_iter, None)
+    if not first_row:
+        raise RuntimeError("HATA: Yüklenen Excel dosyası boş.")
+    peek_headers = [clean_val(c) or f"Col_{idx+1}" for idx, c in enumerate(first_row)]
+    peek_map = map_headers(peek_headers)
+    has_sicil = peek_map.get('sicil_no') is not None
+    core_hits = sum(
+        1 for k in ('genel_durum', 'proje_adi', 'uyruk', 'cinsiyet', 'ad_soyad', 'adi', 'soyadi', 'pasaport_no')
+        if peek_map.get(k) is not None
+    )
+    if not has_sicil or core_hits < 2:
+        raise RuntimeError(
+            "HATA: Yüklenen dosya geçerli bir eBA Personel Raporu değil "
+            "(Sicil No / Genel Durumu / Ad Soyad / Proje sütunları bulunamadı). "
+            "Eğer bu bir 1C ZUP resmi listesi ise lütfen 'Resmi & Real Karşılaştırma → 1C ZUP Listesi Yükle' butonunu kullanın!"
+        )
+
     # If pondera_hr.db already exists and is healthy, update personnel & columns_meta IN-PLACE
     # so we NEVER unlink pondera_hr.db out from under an active pondera_hr.db-wal file!
     in_place = False

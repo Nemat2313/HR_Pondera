@@ -134,7 +134,7 @@ export function saveEbaSyncConfig(incoming: Partial<EbaSyncConfig>): EbaSyncConf
   return merged;
 }
 
-export function getEbaSyncStatus(): EbaSyncStatus {
+function readRawEbaSyncStatus(): EbaSyncStatus {
   let st: EbaSyncStatus = { ...DEFAULT_STATUS };
   const raw = getSysVal('eba_sync_status_json');
   if (raw) {
@@ -142,15 +142,24 @@ export function getEbaSyncStatus(): EbaSyncStatus {
       st = { ...DEFAULT_STATUS, ...JSON.parse(raw) };
     } catch {}
   }
+  return st;
+}
 
-  // Clear stale running flag after 10 minutes
+export function getEbaSyncStatus(): EbaSyncStatus {
+  const st = readRawEbaSyncStatus();
+
+  // Clear stale running flag after 10 minutes (write directly via setSysVal to NEVER recurse!)
   if (st.isRunning && st.startedAt) {
     const startedMs = Date.parse(st.startedAt);
     if (!Number.isNaN(startedMs) && Date.now() - startedMs > 10 * 60 * 1000) {
       st.isRunning = false;
+      st.percent = 0;
       st.lastSyncStatus = 'ERROR';
       st.lastSyncMessage = 'Önceki senkronizasyon zaman aşımına uğradı.';
-      saveEbaSyncStatus(st);
+      st.stageMessage = st.lastSyncMessage;
+      try {
+        setSysVal('eba_sync_status_json', JSON.stringify(st));
+      } catch {}
     }
   }
 
@@ -166,7 +175,7 @@ export function getEbaSyncStatus(): EbaSyncStatus {
 }
 
 function saveEbaSyncStatus(next: Partial<EbaSyncStatus>): EbaSyncStatus {
-  const cur = getEbaSyncStatus();
+  const cur = readRawEbaSyncStatus();
   const merged: EbaSyncStatus = { ...cur, ...next };
   setSysVal('eba_sync_status_json', JSON.stringify(merged));
   return merged;
