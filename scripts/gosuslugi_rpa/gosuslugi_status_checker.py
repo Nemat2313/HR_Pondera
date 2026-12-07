@@ -552,26 +552,61 @@ def parse_feed_item(raw_item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         v = str(raw_item.get(extra_key) or data_obj.get(extra_key) or "").strip()
         if v and v not in extra_notes:
             extra_notes.append(v)
-    snippets = data_obj.get("snippets") or []
+    snippets = data_obj.get("snippets") or raw_item.get("snippets") or []
+    if isinstance(snippets, str):
+        try:
+            snippets = json.loads(snippets)
+        except Exception:
+            snippets = []
     if isinstance(snippets, list):
         for snip in snippets:
             if not isinstance(snip, dict):
                 continue
-            snip_json_str = snip.get("json")
-            if snip_json_str and isinstance(snip_json_str, str):
+            # Format A: nested JSON string or dict inside snip["json"]
+            snip_json_val = snip.get("json")
+            if snip_json_val:
                 try:
-                    snip_obj = json.loads(snip_json_str)
-                    for it in snip_obj.get("items") or []:
-                        lbl = str(it.get("label") or "").strip().lower()
-                        txt = str(it.get("text") or "").strip()
-                        if "гражданин" in lbl or "фио" in lbl or "работник" in lbl:
-                            citizen_name = txt
-                        elif "адрес" in lbl:
-                            address = txt
-                        elif txt and ("причин" in lbl or "комментар" in lbl or "основан" in lbl or "ошибк" in lbl or "отказ" in lbl):
-                            extra_notes.append(f"{it.get('label')}: {txt}")
+                    snip_obj = json.loads(snip_json_val) if isinstance(snip_json_val, str) else snip_json_val
+                    if isinstance(snip_obj, dict):
+                        for it in snip_obj.get("items") or []:
+                            if not isinstance(it, dict):
+                                continue
+                            lbl = str(it.get("label") or it.get("title") or "").strip().lower()
+                            txt = str(it.get("text") or it.get("value") or "").strip()
+                            if ("гражданин" in lbl or "фио" in lbl or "работник" in lbl) and txt:
+                                citizen_name = txt
+                            elif "адрес" in lbl and txt:
+                                address = txt
+                            elif txt and ("причин" in lbl or "комментар" in lbl or "основан" in lbl or "ошибк" in lbl or "отказ" in lbl):
+                                extra_notes.append(f"{it.get('label')}: {txt}")
                 except Exception:
                     pass
+            # Format B: direct label/text/value fields on snip itself
+            direct_lbl = str(snip.get("label") or snip.get("title") or "").strip().lower()
+            direct_txt = str(snip.get("text") or snip.get("value") or "").strip()
+            if not citizen_name and direct_txt and ("гражданин" in direct_lbl or "фио" in direct_lbl or "работник" in direct_lbl):
+                citizen_name = direct_txt
+            elif not citizen_name and direct_txt and "гражданин:" in direct_txt.lower():
+                m_c = re.search(r"гражданин\s*:\s*(.+)", direct_txt, re.IGNORECASE)
+                if m_c:
+                    citizen_name = m_c.group(1).strip()
+
+    # Format C: universal regex fallback across raw_item JSON if citizen_name wasn't inside snippets
+    raw_json_str = ""
+    try:
+        raw_json_str = json.dumps(raw_item, ensure_ascii=False)
+    except Exception:
+        raw_json_str = ""
+    if not citizen_name and raw_json_str:
+        m_raw_cit = re.search(
+            r'гражданин\s*[:\\"]+\s*(?:text["\']?\s*:\s*["\'])?([А-ЯЁA-Z][А-ЯЁа-яёA-Za-z\s\-\.]{2,90})',
+            raw_json_str,
+            re.IGNORECASE,
+        )
+        if m_raw_cit:
+            cand_cit = m_raw_cit.group(1).split("\\")[0].split('"')[0].strip(" ,;.|")
+            if len(cand_cit) >= 3:
+                citizen_name = cand_cit
 
     normalized_status = classify_gosuslugi_status_text(raw_title, raw_status)
     parsed_order_dt = parse_gosuslugi_datetime(date_str, f"{raw_title} {raw_status}")
@@ -600,6 +635,7 @@ def parse_feed_item(raw_item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "initiator": initiator,
         "order_date": parsed_order_dt or date_str,
         "status_detail": " | ".join(detail_parts)[:240],
+        "raw_blob": raw_json_str[:1200],
     }
 
 
@@ -1496,7 +1532,24 @@ def download_missing_pdf_for_order(
                 upload_pdf_to_central_server(p, clean_no, clean_sicil)
                 return p.name
 
-    # Tier 1: Fast direct download via Gosuslugi Storage API (works without feed_id or DOM clicks)
+    # Tier 0: Fast CORS-free direct download via Playwright context.request (works from lk.gosuslugi.ru & www.gosuslugi.ru!)
+    try:
+        if clean_no.isdigit():
+            for ver in ("2", "1", "0", "3"):
+                url = f"https://www.gosuslugi.ru/api/storage/v1/files/{clean_no}/{ver}/download?mnemonic=req_preview.pdf&zipWithSign=false"
+                resp = page.context.request.get(url, timeout=8000)
+                if resp.ok:
+                    raw_pdf_bytes = resp.body()
+                    if raw_pdf_bytes and len(raw_pdf_bytes) >= 1000 and raw_pdf_bytes[:4] == b"%PDF":
+                        target_filepath.write_bytes(raw_pdf_bytes)
+                        cached_st = (INTERCEPTED_FEED_ORDERS.get(clean_no) or {}).get("gosuslugi_status", "")
+                        logger.info(f"  -> Direct API downloaded missing PDF: {target_filename}")
+                        upload_pdf_to_central_server(target_filepath, clean_no, clean_sicil, gosuslugi_status=cached_st)
+                        return target_filename
+    except Exception:
+        pass
+
+    # Tier 1: Fast direct download via Gosuslugi Storage API (same-origin JS fallback)
     try:
         cur_url = (page.url or "").lower()
         if "gosuslugi.ru" in cur_url and clean_no.isdigit():
@@ -2743,10 +2796,24 @@ def run_fast_json_status_sync_on_page(
                     if not is_valid_labor_notification_order(b_ord):
                         continue
                     cit_txt = str(b_ord.get("citizen_name") or "").strip()
-                    if cit_txt and does_citizen_match_worker_name(cit_txt, worker_name):
+                    fallback_txt = f"{cit_txt} {b_ord.get('status_detail') or ''} {b_ord.get('raw_blob') or ''}"
+                    if (cit_txt and does_citizen_match_worker_name(cit_txt, worker_name)) or (
+                        not cit_txt and does_citizen_match_worker_name(fallback_txt, worker_name)
+                    ):
                         app_no = b_no
+                        assigned_app_nos_to_sicil[b_no] = sicil
                         logger.info(f"  [AUTO-LINK] Найден реальный № {app_no} на Госуслугах для {worker_name} (Сиджил: {sicil})!")
                         break
+                if not app_no:
+                    sample_labor = [
+                        f"№{o.get('application_no')}({o.get('citizen_name') or 'no-cit'})"
+                        for o in sorted_bulk[:30]
+                        if is_valid_labor_notification_order(o)
+                    ][:3]
+                    logger.info(
+                        f"  [AUTO-LINK] Не найден заказ для '{worker_name}' (Сиджил: {sicil}). "
+                        f"Последние трудовые в ленте: {', '.join(sample_labor) or 'нет'}"
+                    )
 
             if not app_no:
                 continue
@@ -2994,7 +3061,7 @@ def run_fast_json_status_sync_on_page(
                 "force_status_correction": True,
             }
             updated_records.append(updated_entry)
-            if is_local_bridge_up_to_date():
+            if SKIP_PONDERA_CENTRAL_SYNC or is_local_bridge_up_to_date():
                 logger.info(f"APPLICATION_STATUS_UPDATED: {json.dumps(updated_entry, ensure_ascii=False)}")
             else:
                 logger.info(f"APPLICATION_SYNCED_CENTRAL: {json.dumps(updated_entry, ensure_ascii=False)}")
@@ -3405,11 +3472,18 @@ def main():
 
             records.sort(key=_record_sort_key)
 
+            assigned_app_nos_main: Dict[str, str] = {
+                str(r.get("application_no") or "").strip(): str(r.get("sicil") or r.get("sicil_no") or "").strip()
+                for r in records
+                if str(r.get("application_no") or "").strip().isdigit()
+                and len(str(r.get("application_no") or "").strip()) >= 7
+            }
+
             for idx, rec in enumerate(records):
                 prevent_windows_sleep()
                 wait_if_paused_or_logged_out(page, return_to_orders=True)
                 raw_app_no = str(rec.get("application_no") or "").strip()
-                app_no = raw_app_no if raw_app_no.isdigit() else ""
+                app_no = raw_app_no if (raw_app_no.isdigit() and len(raw_app_no) >= 7) else ""
                 sicil = str(rec.get("sicil") or rec.get("sicil_no") or "").strip()
                 worker_name = str(rec.get("worker_name") or "").strip()
                 pdf_file = str(rec.get("pdf_filename") or "").strip()
@@ -3420,18 +3494,46 @@ def main():
                     pdf_file = ""
                 cur_status = str(rec.get("gosuslugi_status") or "").strip()
                 submitted_at = str(rec.get("submitted_at") or "").strip()
-                needs_status_refresh = (
-                    bool(app_no)
-                    and cur_status not in ("Услуга оказана", "Услуга отказана")
-                    and not cur_status.lower().startswith("ошибк")
-                )
 
                 if app_no and is_superseded_or_archived_order(app_no, cur_status, submitted_at):
                     app_no = ""
                     pdf_file = ""
                     status_pdf_file = ""
 
-                # Strictly require latest `application_no` — NEVER search by worker FIO name!
+                # Auto-discover missing real 10-digit Gosuslugi application_no from bulk_orders by matching citizen_name!
+                if not app_no and worker_name and bulk_orders:
+                    sorted_bulk = sorted(
+                        bulk_orders.values(),
+                        key=lambda x: int(x["application_no"]) if str(x.get("application_no") or "").isdigit() else 0,
+                        reverse=True,
+                    )
+                    for b_ord in sorted_bulk:
+                        b_no = str(b_ord.get("application_no") or "").strip()
+                        if not b_no or len(b_no) < 7:
+                            continue
+                        if b_no in assigned_app_nos_main and assigned_app_nos_main[b_no] != sicil:
+                            continue
+                        if not is_valid_labor_notification_order(b_ord):
+                            continue
+                        cit_txt = (
+                            str(b_ord.get("citizen_name") or "").strip()
+                            or str(b_ord.get("status_detail") or "").strip()
+                            or str(b_ord.get("raw_blob") or "").strip()
+                        )
+                        if cit_txt and does_citizen_match_worker_name(cit_txt, worker_name):
+                            app_no = b_no
+                            assigned_app_nos_main[b_no] = sicil
+                            logger.info(
+                                f"  [AUTO-LINK] Найден реальный № {app_no} на Госуслугах для {worker_name} (Сиджил: {sicil})!"
+                            )
+                            break
+
+                needs_status_refresh = (
+                    bool(app_no)
+                    and cur_status not in ("Услуга оказана", "Услуга отказана")
+                    and not cur_status.lower().startswith("ошибк")
+                )
+
                 if not app_no:
                     continue
 
@@ -3585,7 +3687,7 @@ def main():
                         "force_status_correction": True,
                     }
                     updated_records.append(updated_entry)
-                    if is_local_bridge_up_to_date():
+                    if SKIP_PONDERA_CENTRAL_SYNC or is_local_bridge_up_to_date():
                         logger.info(f"APPLICATION_STATUS_UPDATED: {json.dumps(updated_entry, ensure_ascii=False)}")
                     else:
                         logger.info(f"APPLICATION_SYNCED_CENTRAL: {json.dumps(updated_entry, ensure_ascii=False)}")
