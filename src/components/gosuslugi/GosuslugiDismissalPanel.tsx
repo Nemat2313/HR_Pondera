@@ -423,6 +423,7 @@ export default function GosuslugiDismissalPanel({
     return '3d';
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const [showOverdue, setShowOverdue] = useState(false);
   const [pastedSicils, setPastedSicils] = useState<string[]>([]);
   const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [queueFilter, setQueueFilter] = useState<QueueFilterMode>(() => {
@@ -465,10 +466,10 @@ export default function GosuslugiDismissalPanel({
       const list = Array.isArray(json?.data)
         ? json.data
         : Array.isArray(json?.records)
-        ? json.records
-        : Array.isArray(json?.submissions)
-        ? json.submissions
-        : [];
+          ? json.records
+          : Array.isArray(json?.submissions)
+            ? json.submissions
+            : [];
       setServerSubmittedList(list);
       const map: Record<string, any> = {};
       for (const item of list) {
@@ -506,8 +507,8 @@ export default function GosuslugiDismissalPanel({
     const subsArr = Array.isArray(rawSubs)
       ? rawSubs
       : rawSubs && typeof rawSubs === 'object'
-      ? Object.values(rawSubs)
-      : [];
+        ? Object.values(rawSubs)
+        : [];
 
     const modeSubs: any[] = [];
     const seenSicils = new Set<string>();
@@ -798,16 +799,54 @@ export default function GosuslugiDismissalPanel({
     return map;
   }, [syncedWorkers, lang, notificationMode]);
 
+  const isWorkerOverdueForMvd = (w: GosuslugiDismissalWorkerRecord): boolean => {
+    if (w.alreadyNotified || w.status === 'success') return false;
+    const rawDate = isHiring ? w.hireDate : w.dismissalDate;
+    const parsed = parseStrictDateRu(rawDate);
+    if (!parsed.valid) return false;
+    const deadline = new Date(parsed.ts);
+    let added = 0;
+    while (added < 3) {
+      deadline.setUTCDate(deadline.getUTCDate() + 1);
+      const day = deadline.getUTCDay();
+      if (day !== 0 && day !== 6) added++;
+    }
+    const now = new Date();
+    const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    return todayUtc > deadline.getTime();
+  };
+
+  const showOverduePenaltyNotice = (w?: GosuslugiDismissalWorkerRecord, skippedCount = 1) => {
+    if (w) {
+      const fullName = `${w.lastName || ''} ${w.firstName || ''}`.trim() || w.sicil;
+      const evDate = (isHiring ? w.hireDate : w.dismissalDate) || '—';
+      showNotice(
+        'error',
+        lang === 'ru'
+          ? `⚠️ Предупреждение о штрафе МВД: для ${fullName} (${evDate}) истёк законный срок 3 раб. дня! Поздняя подача влечёт крупный штраф (400 000–800 000 ₽). Отметка автоматически снята.`
+          : `⚠️ Yasal Ceza Uyarısı: ${fullName} (${evDate}) için 3 iş günlük MVD bildirim süresi geçmiştir! Eski tarihli başvuru yapmak yüksek idari para cezasına (400.000–800.000 ₽) yol açar. İşaret otomatik kaldırıldı.`
+      );
+    } else {
+      showNotice(
+        'info',
+        lang === 'ru'
+          ? `⚠️ Пропущено ${skippedCount} просроченных записей (>3 раб. дн.) — подача с опозданием ведёт к штрафу МВД.`
+          : `⚠️ Süresi 3 iş gününü geçen ${skippedCount} eski kayıt ceza riski nedeniyle işaretlenmedi.`
+      );
+    }
+  };
+
   const applyInitialValidationSelection = (list: GosuslugiDismissalWorkerRecord[]) => {
     let validCnt = 0;
     let invalidCnt = 0;
     let notifiedCnt = 0;
     const processed = list.map((w) => {
       const v = validateDismissalWorkerRecord(w, lang === 'ru' ? 'ru' : 'tr', notificationMode);
+      const overdue = isWorkerOverdueForMvd(w);
       if (w.alreadyNotified) {
         notifiedCnt++;
       }
-      if (v.isValid && !w.alreadyNotified) {
+      if (v.isValid && !w.alreadyNotified && !overdue) {
         validCnt++;
         return { ...w, selected: true };
       } else {
@@ -899,23 +938,7 @@ export default function GosuslugiDismissalPanel({
         meta.zupFullTimestamp || meta.referenceDateLabel || meta.zupDate || ''
       );
 
-      // If user clicked main button (no overridePeriod) and 3d slice happens to be empty, auto-expand to 7d or 30d
-      if (!overridePeriod && rawMapped.length > 0) {
-        const hasInTarget = rawMapped.some((w) =>
-          isWorkerWithinPeriod(w, targetPeriod, finalRefTs)
-        );
-        if (!hasInTarget) {
-          const fallbackOrder: DismissalPeriodFilter[] = ['7d', '30d', 'all'];
-          for (const fb of fallbackOrder) {
-            if (rawMapped.some((w) => isWorkerWithinPeriod(w, fb, finalRefTs))) {
-              targetPeriod = fb;
-              setExitPeriod(fb);
-              break;
-            }
-          }
-        }
-      }
-
+      // Keep default period strictly on '3d' (Son 3 Gün) so old penalty-risk records are never auto-loaded into the queue.
       setAllDbPool(rawMapped);
       setDbReferenceDateTs(finalRefTs);
       setDbReferenceDateLabel(finalRefLabel);
@@ -1377,20 +1400,31 @@ export default function GosuslugiDismissalPanel({
       pastedSicilLookup.size > 0
         ? syncedWorkers.filter((w) => matchesSicilLookup(pastedSicilLookup, w.sicil, w.passportNumber))
         : syncedWorkers;
-    const validRows = scopeRows.filter((w) => validationMap[w.id]?.isValid);
+    const validRows = scopeRows.filter((w) => validationMap[w.id]?.isValid && !isWorkerOverdueForMvd(w));
+    const skippedOverdue = scopeRows.filter((w) => isWorkerOverdueForMvd(w)).length;
     const allValidSelected = validRows.length > 0 && validRows.every((w) => w.selected);
     const targetIds = new Set(validRows.map((w) => w.id));
     setWorkers((prev) =>
       prev.map((w) => {
+        if (isWorkerOverdueForMvd(w)) return { ...w, selected: false };
         if (!targetIds.has(w.id)) {
           return pastedSicilLookup.size > 0 ? { ...w, selected: false } : w;
         }
         return { ...w, selected: !allValidSelected };
       })
     );
+    if (!allValidSelected && skippedOverdue > 0) {
+      showOverduePenaltyNotice(undefined, skippedOverdue);
+    }
   };
 
   const handleToggleWorker = (id: string) => {
+    const target = syncedWorkers.find((w) => w.id === id);
+    if (target && !target.selected && isWorkerOverdueForMvd(target)) {
+      setWorkers((prev) => prev.map((w) => (w.id === id ? { ...w, selected: false } : w)));
+      showOverduePenaltyNotice(target);
+      return;
+    }
     const v = validationMap[id];
     if (v && !v.isValid) {
       setEditingRowId(id);
@@ -1447,6 +1481,10 @@ export default function GosuslugiDismissalPanel({
       return;
     }
     if (singleWorker) {
+      if (isWorkerOverdueForMvd(singleWorker)) {
+        showOverduePenaltyNotice(singleWorker);
+        return;
+      }
       const singleVal = validationMap[singleWorker.id];
       if (singleVal && !singleVal.isValid) {
         setEditingRowId(singleWorker.id);
@@ -1462,7 +1500,7 @@ export default function GosuslugiDismissalPanel({
 
     const targetWorkers = singleWorker
       ? [singleWorker]
-      : syncedWorkers.filter((w) => w.selected && validationMap[w.id]?.isValid);
+      : syncedWorkers.filter((w) => w.selected && validationMap[w.id]?.isValid && !isWorkerOverdueForMvd(w));
 
     if (targetWorkers.length === 0) {
       showNotice(
@@ -1814,13 +1852,27 @@ export default function GosuslugiDismissalPanel({
     };
   }, [allDbPool, dbReferenceDateTs]);
 
+  const overdueUnsentCount = syncedWorkers.filter((w) => isWorkerOverdueForMvd(w)).length;
+
   const filteredWorkers = syncedWorkers.filter((w) => {
     const v = validationMap[w.id];
-    if (queueFilter === 'ready' && (!v?.isValid || w.alreadyNotified)) return false;
+    const overdue = isWorkerOverdueForMvd(w);
+    if (queueFilter === 'ready' && (!v?.isValid || w.alreadyNotified || overdue)) return false;
     if (queueFilter === 'invalid' && (v?.isValid || w.alreadyNotified)) return false;
     if (queueFilter === 'unnotified' && w.alreadyNotified) return false;
     if (queueFilter === 'notified' && !w.alreadyNotified) return false;
     if (queueFilter === 'sent' && w.status !== 'success') return false;
+
+    if (
+      overdue &&
+      !showOverdue &&
+      !searchQuery.trim() &&
+      pastedSicilLookup.size === 0 &&
+      queueFilter !== 'notified' &&
+      queueFilter !== 'sent'
+    ) {
+      return false;
+    }
 
     if (pastedSicilLookup.size > 0 && !matchesSicilLookup(pastedSicilLookup, w.sicil, w.passportNumber)) {
       return false;
@@ -2356,6 +2408,32 @@ export default function GosuslugiDismissalPanel({
             >
               {lang === 'ru' ? 'Отправлено сейчас' : 'Şimdi Gönderilen'} ({sentCount})
             </button>
+            {overdueUnsentCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowOverdue((v) => !v)}
+                className={`px-3 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 border ${showOverdue
+                  ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                  : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
+                  }`}
+                title={
+                  lang === 'ru'
+                    ? 'Скрыты по умолчанию, чтобы избежать штрафа МВД за просрочку (>3 раб. дн.)'
+                    : 'MVD geç bildirim cezasını önlemek için varsayılan olarak gizlidir (>3 iş günü)'
+                }
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>
+                  {showOverdue
+                    ? lang === 'ru'
+                      ? `Скрыть просроченные (${overdueUnsentCount})`
+                      : `Eski Kayıtları Gizle (${overdueUnsentCount})`
+                    : lang === 'ru'
+                      ? `Показать просроченные (${overdueUnsentCount})`
+                      : `Eski Kayıtları Göster (${overdueUnsentCount})`}
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -2476,8 +2554,8 @@ export default function GosuslugiDismissalPanel({
                         ? 'Отправленные уведомления о приёме (База сервера)'
                         : 'Gönderilmiş İşe Alım Bildirimleri (Merkezi Sunucu)'
                       : lang === 'ru'
-                      ? 'Отправленные уведомления об увольнении (База сервера)'
-                      : 'Gönderilmiş İşten Çıkış Bildirimleri (Merkezi Sunucu)'}
+                        ? 'Отправленные уведомления об увольнении (База сервера)'
+                        : 'Gönderilmiş İşten Çıkış Bildirimleri (Merkezi Sunucu)'}
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold">
                     {serverSubmittedList.length}
@@ -2676,13 +2754,12 @@ export default function GosuslugiDismissalPanel({
                               </td>
                               <td className="py-2 px-3">
                                 <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                    isOk
-                                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                      : isRef
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${isOk
+                                    ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : isRef
                                       ? 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                                       : 'bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                                  }`}
+                                    }`}
                                 >
                                   {st}
                                 </span>
@@ -3049,11 +3126,10 @@ export default function GosuslugiDismissalPanel({
                             </span>
                             {effUfmsDept ? (
                               <span
-                                className={`px-1 rounded text-[8.5px] font-bold shrink-0 ${
-                                  w.isVks || effUfmsDept.toUpperCase().includes('МОСКВ')
-                                    ? 'bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300'
-                                    : 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
-                                }`}
+                                className={`px-1 rounded text-[8.5px] font-bold shrink-0 ${w.isVks || effUfmsDept.toUpperCase().includes('МОСКВ')
+                                  ? 'bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300'
+                                  : 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
+                                  }`}
                                 title={
                                   w.isVks
                                     ? `VKS (${w.vksSource === 'VKS_LIST' ? 'VKS Listesi' : w.vksSource === '1C_ZUP' ? '1C ZUP' : 'eBA'}) → Изменить: ${effUfmsDept}`
