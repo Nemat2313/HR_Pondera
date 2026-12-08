@@ -424,6 +424,7 @@ export default function GosuslugiDismissalPanel({
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [showOverdue, setShowOverdue] = useState(false);
+  const [activeSubTab, setActiveSubTab] = useState<'candidates' | 'submitted'>('candidates');
   const [pastedSicils, setPastedSicils] = useState<string[]>([]);
   const pastedSicilLookup = useMemo(() => buildSicilLookupSet(pastedSicils), [pastedSicils]);
   const [queueFilter, setQueueFilter] = useState<QueueFilterMode>(() => {
@@ -893,6 +894,8 @@ export default function GosuslugiDismissalPanel({
 
   const handleSelectPeriod = (newPeriod: DismissalPeriodFilter) => {
     setExitPeriod(newPeriod);
+    setActiveSubTab('candidates');
+    setShowOverdue(newPeriod === '7d' || newPeriod === '30d' || newPeriod === 'all');
     if (allDbPool.length > 0) {
       applyPeriodSlice(allDbPool, newPeriod, dbReferenceDateTs, dbReferenceDateLabel);
     }
@@ -2434,6 +2437,53 @@ export default function GosuslugiDismissalPanel({
                 </span>
               </button>
             )}
+
+            {/* Sub-Tab Switcher: Candidate Queue vs Central Server Submitted Archive */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 ml-1">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('candidates')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs transition cursor-pointer ${
+                  activeSubTab === 'candidates'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                }`}
+              >
+                <span>
+                  {isHiring
+                    ? lang === 'ru' ? 'Кандидаты (Приём)' : 'İşe Alım Adayları'
+                    : lang === 'ru' ? 'Кандидаты (Увольн.)' : 'İşten Çıkış Adayları'}
+                </span>
+                <span className="px-1.5 py-0.2 rounded-full bg-slate-200/80 dark:bg-slate-700 text-[10px]">
+                  {filteredWorkers.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('submitted')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs transition cursor-pointer ${
+                  activeSubTab === 'submitted'
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50/80 dark:hover:bg-indigo-950/40'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>
+                  {isHiring
+                    ? lang === 'ru' ? 'Отправленные (Сервер)' : 'Gönderilmiş Bildirimler'
+                    : lang === 'ru' ? 'Отправленные (Сервер)' : 'Gönderilmiş Bildirimler'}
+                </span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                    activeSubTab === 'submitted'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-indigo-600 text-white'
+                  }`}
+                >
+                  {serverSubmittedList.length}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -2534,7 +2584,8 @@ export default function GosuslugiDismissalPanel({
         </div>
       )}
 
-      {/* Central Server Archive: All Submitted Notifications across ALL PCs (VKS-style) */}
+      {/* Central Server Archive Tab */}
+      {activeSubTab === 'submitted' && (
       <div className="bg-white dark:bg-[#131C31] rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 shadow-xs overflow-hidden">
         <div className="px-4 py-3 bg-gradient-to-r from-indigo-50/90 via-white to-teal-50/70 dark:from-indigo-950/50 dark:via-[#131C31] dark:to-teal-950/30 border-b border-indigo-100 dark:border-indigo-900/50 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -2836,8 +2887,10 @@ export default function GosuslugiDismissalPanel({
           </div>
         )}
       </div>
+      )}
 
-      {/* Workers Table */}
+      {/* Workers Table Tab */}
+      {activeSubTab === 'candidates' && (
       <div className="bg-white dark:bg-[#131C31] rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="overflow-x-auto max-h-[540px]">
           <table className="w-full text-left text-[11px] leading-tight">
@@ -3443,6 +3496,7 @@ export default function GosuslugiDismissalPanel({
           </table>
         </div>
       </div>
+      )}
 
       {/* Live Playwright Robot Log Panel (Light & Dark Mode Harmonized) */}
       <div className="rounded-2xl bg-white dark:bg-[#131C31] border border-slate-200/90 dark:border-slate-800 overflow-hidden shadow-xs">
