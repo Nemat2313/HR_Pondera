@@ -369,25 +369,40 @@ export function saveZupRecordsToDb(
 ): void {
   ensureZupSchemaColumns(db);
 
-  // Capture previously active employees before overwriting so daily 'Работа -> Увольнение' transitions
-  // are automatically dated even if the 1C ZUP report has not yet enabled the 'Дата увольнения' column
+  // Capture previously active employees AND any previously known dismissal_date / dismissal_reason
+  // before overwriting, so an automated 1C report without the 'Дата увольнения' column NEVER wipes out
+  // previously imported official dismissal dates.
   const prevActiveKeys = new Set<string>();
+  const prevDismissalByKey = new Map<string, { dismissal_date: string; dismissal_reason: string }>();
   try {
     const prevRows = db
       .prepare(
-        "SELECT norm_sicil, tabel_no, fio_kiril, birth_date, work_state FROM zup_official_personnel WHERE TRIM(COALESCE(work_state, '')) != '' AND LOWER(work_state) NOT LIKE '%увол%'"
+        "SELECT norm_sicil, tabel_no, fio_kiril, birth_date, work_state, dismissal_date, dismissal_reason FROM zup_official_personnel"
       )
       .all() as {
       norm_sicil: string;
       tabel_no: string;
       fio_kiril: string;
       birth_date: string;
+      work_state: string;
+      dismissal_date: string;
+      dismissal_reason: string;
     }[];
     for (const pr of prevRows) {
+      const wsLow = String(pr.work_state || '').trim().toLowerCase();
       const kSicil = pr.norm_sicil || normalizeSicilDigits(pr.tabel_no);
       const kFio = normalizeCyrillicName(pr.fio_kiril);
-      if (kSicil) prevActiveKeys.add(`S:${kSicil}`);
-      if (kFio && pr.birth_date) prevActiveKeys.add(`N:${kFio}|${pr.birth_date}`);
+      if (wsLow && !wsLow.includes('увол')) {
+        if (kSicil) prevActiveKeys.add(`S:${kSicil}`);
+        if (kFio && pr.birth_date) prevActiveKeys.add(`N:${kFio}|${pr.birth_date}`);
+      }
+      const dDate = String(pr.dismissal_date || '').trim();
+      const dReason = String(pr.dismissal_reason || '').trim();
+      if (dDate) {
+        const entry = { dismissal_date: dDate, dismissal_reason: dReason };
+        if (kSicil) prevDismissalByKey.set(`S:${kSicil}`, entry);
+        if (kFio && pr.birth_date) prevDismissalByKey.set(`N:${kFio}|${pr.birth_date}`, entry);
+      }
     }
   } catch {}
 
@@ -409,6 +424,24 @@ export function saveZupRecordsToDb(
     const newDismissedRows: ZupOfficialRecord[] = [];
 
     for (const r of records) {
+      const wsLow = String(r.work_state || '').trim().toLowerCase();
+      const kSicil = r.norm_sicil || normalizeSicilDigits(r.tabel_no);
+      const kFio = normalizeCyrillicName(r.fio_kiril);
+      const isRowDismissed = wsLow.includes('увол') || (!wsLow && Boolean(r.hire_date));
+
+      let effectiveDismissDate = String(r.dismissal_date || '').trim();
+      let effectiveDismissReason = String(r.dismissal_reason || '').trim();
+      if (!effectiveDismissDate && isRowDismissed) {
+        const prevD =
+          (kSicil && prevDismissalByKey.get(`S:${kSicil}`)) ||
+          (kFio && r.birth_date && prevDismissalByKey.get(`N:${kFio}|${r.birth_date}`)) ||
+          null;
+        if (prevD) {
+          effectiveDismissDate = prevD.dismissal_date;
+          if (!effectiveDismissReason) effectiveDismissReason = prevD.dismissal_reason;
+        }
+      }
+
       stmt.run(
         r.row_no || 0,
         r.fio_kiril || '',
@@ -433,21 +466,21 @@ export function saveZupRecordsToDb(
         r.zup_department || '',
         r.work_state || '',
         r.insured_status || '',
-        r.dismissal_date || '',
-        r.dismissal_reason || '',
+        effectiveDismissDate,
+        effectiveDismissReason,
         r.contract_no || '',
         r.contract_date || ''
       );
 
-      const wsLow = String(r.work_state || '').trim().toLowerCase();
-      const kSicil = r.norm_sicil || normalizeSicilDigits(r.tabel_no);
-      const kFio = normalizeCyrillicName(r.fio_kiril);
-
       if (wsLow && !wsLow.includes('увол')) {
         if (kSicil) newActiveKeys.add(`S:${kSicil}`);
         if (kFio && r.birth_date) newActiveKeys.add(`N:${kFio}|${r.birth_date}`);
-      } else if (wsLow.includes('увол') || (!wsLow && r.hire_date)) {
-        newDismissedRows.push(r);
+      } else if (isRowDismissed) {
+        newDismissedRows.push({
+          ...r,
+          dismissal_date: effectiveDismissDate,
+          dismissal_reason: effectiveDismissReason,
+        });
       }
     }
 
