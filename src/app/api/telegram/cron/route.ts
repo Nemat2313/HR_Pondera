@@ -20,7 +20,7 @@ import {
 import { checkAndSendQuotaAlerts } from '@/lib/quotaManager';
 import {
   sendDailyInvitationsSummaryNotification,
-  syncZohoInvitationsFromImap,
+  syncZohoInvitationsIfStale,
 } from '@/lib/invitationManager';
 import { checkAndRunScheduledEbaSync } from '@/lib/ebaSyncManager';
 import { checkAndRunScheduledEbaScansSync } from '@/lib/ebaScansSyncManager';
@@ -112,6 +112,12 @@ export async function GET(request: Request) {
     const nowMs = Date.now();
     const msk = getMoscowTimeParts();
 
+    // 0. Always auto-sync Zoho Mail (ikbildirim@pondera.ru) for new MVD Invitation PDFs every 5 minutes
+    // (decoupled from the narrow 2-minute quarter-hour window so forwarded invitations are never missed)
+    try {
+      syncZohoInvitationsIfStale(5 * 60 * 1000, 200, db);
+    } catch {}
+
     // 1. Check 15-minute VKS Notification Report strictly at :00 (60), :15, :30, :45 of each hour
     let vksResult: any = { skipped: true };
     const quarterMin = Math.floor(msk.minute / 15) * 15; // 0, 15, 30, 45
@@ -122,10 +128,6 @@ export async function GET(request: Request) {
     if (isAtQuarterMark && lastQuarterSlot !== currentQuarterSlot) {
       setSystemVal(db, 'telegram_vks_last_quarter_slot', currentQuarterSlot);
       setSystemVal(db, 'telegram_vks_last_check_ms', String(nowMs));
-      // Also auto-sync Zoho Mail (ikbildirim@pondera.ru) for new MVD Invitation PDFs every 15 minutes
-      try {
-        syncZohoInvitationsFromImap(40, db);
-      } catch {}
       if (isVks15MinNotificationEnabled(db)) {
         vksResult = await checkAndSendVks15MinReport(false);
       } else {

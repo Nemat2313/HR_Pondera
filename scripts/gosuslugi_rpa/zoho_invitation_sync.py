@@ -329,7 +329,7 @@ def parse_mvd_invitation_fields(raw_text: str, email_subject: str = "", email_bo
     petition_no = ""
     petition_date = ""
     for m_pet in re.finditer(
-        r"ходатайств[уао]\s+([0-9A-ZА-Я]{6,14})(?:\s+от\s+(\d{2}\.\d{2}\.\d{4}))?",
+        r"ходатайств[уао](?:\s*№\s*|\s+)([0-9A-ZА-Я]{6,14})(?:\s+от\s+(\d{2}\.\d{2}\.\d{4}))?",
         f"{email_body}\n{email_subject}",
         re.IGNORECASE,
     ):
@@ -548,7 +548,10 @@ def process_raw_email_bytes(raw_email: bytes, fallback_id: str, items: list):
     email_received_display = ""
     if date_hdr:
         try:
+            from datetime import timezone, timedelta
             dt = parsedate_to_datetime(date_hdr)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(timezone(timedelta(hours=3)))
             email_received_iso = dt.strftime("%Y-%m-%d")
             email_received_display = dt.strftime("%d.%m.%Y %H:%M")
         except Exception:
@@ -562,9 +565,21 @@ def process_raw_email_bytes(raw_email: bytes, fallback_id: str, items: list):
         for part in msg.walk():
             ctype = (part.get_content_type() or "").lower()
             fname = decode_mime_str(part.get_filename() or "")
-            if ctype == "application/pdf" or fname.lower().endswith(".pdf"):
+            disp = str(part.get("Content-Disposition") or "").lower()
+            if (
+                ctype == "application/pdf"
+                or fname.lower().endswith(".pdf")
+                or (
+                    ctype in ("application/octet-stream", "binary/octet-stream")
+                    and ("attachment" in disp or fname)
+                )
+            ):
                 pdf_bytes = part.get_payload(decode=True)
-                if pdf_bytes:
+                if pdf_bytes and (
+                    ctype == "application/pdf"
+                    or fname.lower().endswith(".pdf")
+                    or pdf_bytes[:5] == b"%PDF-"
+                ):
                     pdf_attachments.append((fname or "Invitation.pdf", pdf_bytes))
             elif ctype == "text/plain" and not fname:
                 b = part.get_payload(decode=True)
@@ -657,26 +672,40 @@ def try_pop3_fallback(email_addr: str, password: str, max_messages: int):
 def extract_petition_no_from_subject(subject: str) -> str:
     if not subject:
         return ""
-    m = re.search(r"ходатайств[уао]\s+([0-9A-ZА-Я]{6,14})", subject, re.IGNORECASE)
+    m = re.search(r"ходатайств[уао](?:\s*№\s*|\s+)([0-9A-ZА-Я]{6,14})", subject, re.IGNORECASE)
     return m.group(1).strip().upper() if m else ""
 
 
 def is_candidate_invitation_header(subject: str, sender: str) -> bool:
     subj_low = (subject or "").lower()
     sndr_low = (sender or "").lower()
-    if (
+    # Exclude automated Pondera HR/İK outbound summary & alert reports (often CC'd to ikbildirim@pondera.ru)
+    is_pondera_report = (
         "pondera hr" in subj_low
+        or "pondera ik" in subj_low
+        or "pondera i̇k" in subj_low
+        or "pondera i\u0307k" in subj_low
         or "günlük davetiye" in subj_low
         or "davetiye özet" in subj_low
+        or "davetiyeleri raporu" in subj_low
+        or "comparison and difference report" in subj_low
         or "vks" in subj_low
         or "gosuslugi" in subj_low
-    ):
+    )
+    if is_pondera_report:
         return False
+
+    # Always accept explicit MVD invitation approval / petition subjects (including Переслать: / Fwd:)
+    if "ходатайств" in subj_low or "одобрено" in subj_low or "приглашен" in subj_low:
+        return True
+
+    # Ignore self-sent Pondera notification emails that aren't explicit MVD forwards
+    if "ikbildirim@pondera.ru" in sndr_low:
+        return False
+
     combined = f"{subj_low}\n{sndr_low}"
     if (
-        "ходатайств" in combined
-        or "приглашен" in combined
-        or "invitation@pondera.ru" in combined
+        "invitation@pondera.ru" in combined
         or "srv_pvm_invitation@mvd.ru" in combined
         or "@mvd.ru" in combined
         or "davetiye" in combined
@@ -770,34 +799,75 @@ def sync_imap_invitations(payload: dict) -> dict:
         since_dt = datetime.utcnow() - timedelta(days=21)
         since_str = f"{since_dt.day:02d}-{months_en[since_dt.month - 1]}-{since_dt.year}"
 
-        conn.select("INBOX", readonly=False)
-        # Fast targeted search: last 21 days (BOTH read + unread) UNION any UNSEEN emails.
-        # Never misses invitations opened/read in Zoho Mail before sync, and stays fast (< 5s).
-        candidate_id_set = set()
-        candidate_ids_ordered = []
-        typ_recent, data_recent = conn.search(None, "SINCE", since_str)
-        if typ_recent == "OK" and data_recent and data_recent[0]:
-            for mid in data_recent[0].split()[-max_messages:]:
-                if mid not in candidate_id_set:
-                    candidate_id_set.add(mid)
-                    candidate_ids_ordered.append(mid)
-        typ_unseen, data_unseen = conn.search(None, "UNSEEN")
-        if typ_unseen == "OK" and data_unseen and data_unseen[0]:
-            for mid in data_unseen[0].split()[-max_messages:]:
-                if mid not in candidate_id_set:
-                    candidate_id_set.add(mid)
-                    candidate_ids_ordered.append(mid)
+        sel_typ, sel_data = conn.select("INBOX", readonly=False)
+        total_msgs = 0
+        if sel_typ == "OK" and sel_data and sel_data[0]:
+            try:
+                total_msgs = int(sel_data[0])
+            except Exception:
+                total_msgs = 0
 
-        if candidate_ids_ordered:
-            recent_ids = candidate_ids_ordered
-            scanned_count = len(recent_ids)
+        # Collect candidate sequence numbers from THREE sources so newly forwarded emails
+        # are NEVER missed due to Zoho SEARCH index lag, read/unread flags, or ordering:
+        # 1) Direct tail of INBOX (strictly newest N messages by sequence number)
+        # 2) SINCE last 21 days (both read + unread)
+        # 3) UNSEEN (up to 200 most recent unread messages)
+        candidate_id_set = set()
+        if total_msgs > 0:
+            tail_count = max(120, min(max_messages, 500))
+            tail_start = max(1, total_msgs - tail_count + 1)
+            for seq_num in range(tail_start, total_msgs + 1):
+                candidate_id_set.add(seq_num)
+
+        try:
+            typ_recent, data_recent = conn.search(None, "SINCE", since_str)
+            if typ_recent == "OK" and data_recent and data_recent[0]:
+                for mid in data_recent[0].split()[-max_messages:]:
+                    try:
+                        candidate_id_set.add(int(mid))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        try:
+            typ_unseen, data_unseen = conn.search(None, "UNSEEN")
+            if typ_unseen == "OK" and data_unseen and data_unseen[0]:
+                unseen_limit = min(200, max_messages)
+                for mid in data_unseen[0].split()[-unseen_limit:]:
+                    try:
+                        candidate_id_set.add(int(mid))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        if candidate_id_set:
+            # Sort strictly ascending numerically for RFC-compliant IMAP chunk FETCH,
+            # then iterate strictly DESCENDING (newest sequence numbers FIRST!) so old
+            # unread emails can NEVER starve newly forwarded invitations.
+            recent_ids_asc = [str(n).encode("ascii") for n in sorted(candidate_id_set)]
+            scanned_count = len(recent_ids_asc)
 
             # Pass 1: Fetch lightweight headers in chunks (fast even for 500+ emails)
-            headers_map = fetch_headers_in_chunks(conn, recent_ids, chunk_size=100)
+            headers_map = fetch_headers_in_chunks(conn, recent_ids_asc, chunk_size=80)
 
             ids_to_fetch = []
-            for mid in reversed(recent_ids):
+            for idx_rev, mid in enumerate(reversed(recent_ids_asc)):
                 hdr_bytes = headers_map.get(mid)
+                if not hdr_bytes and idx_rev < 60:
+                    # Fallback single-message header fetch for newest messages if chunk missed it
+                    try:
+                        t_one, d_one = conn.fetch(
+                            mid, "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM MESSAGE-ID DATE)])"
+                        )
+                        if t_one == "OK" and d_one:
+                            for p_one in d_one:
+                                if isinstance(p_one, tuple) and len(p_one) >= 2:
+                                    hdr_bytes = p_one[1]
+                                    break
+                    except Exception:
+                        pass
                 if hdr_bytes:
                     hdr_msg = email.message_from_bytes(hdr_bytes)
                     subj = decode_mime_str(hdr_msg.get("Subject", ""))
@@ -830,8 +900,8 @@ def sync_imap_invitations(payload: dict) -> dict:
                         seen_petitions_this_run.add(pet_no)
                     ids_to_fetch.append(mid)
 
-            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (cap 60 per run)
-            for mid in ids_to_fetch[:60]:
+            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (newest first, cap 100 per run)
+            for mid in ids_to_fetch[:100]:
                 t_f, msg_data = conn.fetch(mid, "(RFC822)")
                 if t_f != "OK" or not msg_data:
                     continue

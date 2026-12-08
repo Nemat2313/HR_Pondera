@@ -13,6 +13,7 @@ import {
   rematchAllInvitationsInDb,
   sendDailyInvitationsSummaryNotification,
   syncZohoInvitationsFromImap,
+  syncZohoInvitationsIfStale,
 } from '@/lib/invitationManager';
 
 export const runtime = 'nodejs';
@@ -30,17 +31,21 @@ export async function GET(request: Request) {
       .prepare('SELECT value FROM system_info WHERE key = ?')
       .get('invitations_last_imap_sync') as { value?: string } | undefined;
 
-    // Auto-sync on first visit if never synced from Zoho IMAP yet or if requested
+    // Auto-sync when explicitly requested, never synced yet, or last sync is older than 3 minutes
     if (autoSync || !lastSyncRow?.value) {
       try {
         syncZohoInvitationsFromImap(300, db);
+      } catch {}
+    } else {
+      try {
+        syncZohoInvitationsIfStale(3 * 60 * 1000, 180, db);
       } catch {}
     }
 
     const { scopeType, scopeVal } = resolveRequestRlsScope(request);
 
     const allRows = db
-      .prepare('SELECT * FROM mvd_invitations ORDER BY id DESC')
+      .prepare('SELECT * FROM mvd_invitations ORDER BY email_received_iso DESC, id DESC')
       .all() as MvdInvitationRecord[];
 
     const rows =

@@ -974,6 +974,38 @@ export function upsertParsedInvitationToDb(
   };
 }
 
+let isImapSyncInFlight = false;
+
+export function syncZohoInvitationsIfStale(
+  minAgeMs = 5 * 60 * 1000,
+  maxMessages = 200,
+  dbInstance?: any
+): {
+  ran: boolean;
+  reason?: string;
+  result?: ReturnType<typeof syncZohoInvitationsFromImap>;
+} {
+  if (isImapSyncInFlight) {
+    return { ran: false, reason: 'in_flight' };
+  }
+  const db = dbInstance || getDb();
+  ensureInvitationsTables(db);
+
+  const lastSyncRow = db
+    .prepare('SELECT value FROM system_info WHERE key = ?')
+    .get('invitations_last_imap_sync') as { value?: string } | undefined;
+
+  if (lastSyncRow?.value) {
+    const lastMs = Date.parse(lastSyncRow.value);
+    if (Number.isFinite(lastMs) && Date.now() - lastMs < minAgeMs) {
+      return { ran: false, reason: 'fresh' };
+    }
+  }
+
+  const res = syncZohoInvitationsFromImap(maxMessages, db);
+  return { ran: true, result: res };
+}
+
 export function syncZohoInvitationsFromImap(
   maxMessages = 500,
   dbInstance?: any
@@ -987,6 +1019,19 @@ export function syncZohoInvitationsFromImap(
   savedItems: Array<{ invitation_no: string; matched_sicil_no: string; pdf_filename: string }>;
   latestInboxPreview?: Array<{ date: string; from: string; subject: string }>;
 } {
+  if (isImapSyncInFlight) {
+    return {
+      success: true,
+      message: 'Zoho Mail taraması şu anda devam ediyor, birkaç saniye sonra liste otomatik güncellenecektir.',
+      scannedEmails: 0,
+      foundInvitations: 0,
+      skippedDuplicates: 0,
+      matchedCount: 0,
+      savedItems: [],
+    };
+  }
+  isImapSyncInFlight = true;
+  try {
   const db = dbInstance || getDb();
   ensureInvitationsTables(db);
   const smtp = getSmtpConfig(db);
@@ -1089,6 +1134,9 @@ export function syncZohoInvitationsFromImap(
     savedItems,
     latestInboxPreview: Array.isArray(pyRes.latest_inbox_preview) ? pyRes.latest_inbox_preview : [],
   };
+  } finally {
+    isImapSyncInFlight = false;
+  }
 }
 
 export function parseAndSaveUploadedInvitationPdf(
