@@ -1168,10 +1168,25 @@ export async function syncZohoInvitationsFromImap(
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `).run(new Date().toISOString());
 
+  const remainingCandidates = Number(pyRes.remaining_candidates || 0);
+  const moreNote =
+    remainingCandidates > 0
+      ? ` (Kalan ${remainingCandidates} aday e-posta arka planda otomatik indirilmeye devam ediyor...)`
+      : '';
+
   const summaryMessage =
-    skippedDuplicates > 0
+    (skippedDuplicates > 0
       ? `${pyRes.scanned_emails || 0} e-posta tarandı: ${savedItems.length} yeni MVD davetiyesi kaydedildi (${matchedCount} sicil eşleşti), ${skippedDuplicates} mükerrer davetiye atlandı.`
-      : `${pyRes.scanned_emails || 0} e-posta tarandı, ${savedItems.length} yeni MVD davetiyesi (PDF) kaydedildi (${matchedCount} sicil eşleşti).`;
+      : `${pyRes.scanned_emails || 0} e-posta tarandı, ${savedItems.length} yeni MVD davetiyesi (PDF) kaydedildi (${matchedCount} sicil eşleşti).`) +
+    moreNote;
+
+  // If a large burst of invitations arrived (e.g. 50-150 forwarded at once), automatically
+  // chain the next 25-item batch in the background right after releasing the lock.
+  if (remainingCandidates > 0 && savedItems.length > 0) {
+    setTimeout(() => {
+      void syncZohoInvitationsFromImap(maxMessages, db).catch(() => {});
+    }, 800);
+  }
 
   return {
     success: true,

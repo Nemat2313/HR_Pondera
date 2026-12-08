@@ -121,13 +121,14 @@ def extract_pdf_text_multi_strategy(pdf_bytes: bytes) -> str:
         except Exception:
             pass
 
-    # Strategy 4: Pure-Python PDF FlateDecode + ToUnicode CMap parser
-    try:
-        pure_text = extract_pdf_text_pure_python(pdf_bytes)
-        if pure_text.strip():
-            texts.append(pure_text.strip())
-    except Exception:
-        pass
+    # Strategy 4: Pure-Python PDF FlateDecode + ToUnicode CMap parser (only needed if Strategies 1-3 found < 120 chars)
+    if not texts or len(texts[0]) < 120:
+        try:
+            pure_text = extract_pdf_text_pure_python(pdf_bytes)
+            if pure_text.strip():
+                texts.append(pure_text.strip())
+        except Exception:
+            pass
 
     return "\n\n".join(texts).strip()
 
@@ -793,6 +794,7 @@ def sync_imap_invitations(payload: dict) -> dict:
     seen_msg_ids_this_run = set(existing_message_ids)
     latest_inbox_preview = []
 
+    remaining_candidates = 0
     try:
         from datetime import datetime, timedelta
         months_en = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -900,8 +902,10 @@ def sync_imap_invitations(payload: dict) -> dict:
                         seen_petitions_this_run.add(pet_no)
                     ids_to_fetch.append(mid)
 
-            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (newest first, cap 45 per run)
-            for mid in ids_to_fetch[:45]:
+            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (newest first, cap 25 per fast batch)
+            batch_cap = 25
+            remaining_candidates = max(0, len(ids_to_fetch) - batch_cap)
+            for mid in ids_to_fetch[:batch_cap]:
                 t_f, msg_data = conn.fetch(mid, "(RFC822)")
                 if t_f != "OK" or not msg_data:
                     continue
@@ -952,6 +956,7 @@ def sync_imap_invitations(payload: dict) -> dict:
         "scanned_emails": scanned_count,
         "found_invitations": len(items),
         "skipped_duplicates_imap": skipped_duplicates_imap,
+        "remaining_candidates": remaining_candidates,
         "latest_inbox_preview": latest_inbox_preview,
         "items": items,
     }
