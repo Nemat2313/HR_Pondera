@@ -124,7 +124,9 @@ function buildZipBuffer(files: { filename: string; data: Buffer }[]): Buffer {
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const invNo = String(searchParams.get('invitation_no') || '').trim();
+    const invNo = String(
+      searchParams.get('invitation_no') || searchParams.get('invitationNo') || ''
+    ).trim();
     const inline = searchParams.get('inline') === 'true';
 
     if (!invNo) {
@@ -183,8 +185,25 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const rawNos: string[] = Array.isArray(body?.invitation_nos) ? body.invitation_nos : [];
+    const contentType = String(request.headers.get('content-type') || '').toLowerCase();
+    let rawNos: string[] = [];
+
+    if (contentType.includes('application/json')) {
+      const body = await request.json();
+      rawNos = Array.isArray(body?.invitation_nos) ? body.invitation_nos : [];
+    } else {
+      const formData = await request.formData();
+      const field = String(formData.get('invitation_nos') || '').trim();
+      if (field.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(field);
+          if (Array.isArray(parsed)) rawNos = parsed;
+        } catch {}
+      } else if (field) {
+        rawNos = field.split(',');
+      }
+    }
+
     const invNos = Array.from(
       new Set(rawNos.map((s) => String(s || '').trim()).filter(Boolean))
     );
@@ -237,7 +256,8 @@ export async function POST(request: Request) {
       headers: {
         'Content-Type': 'application/zip',
         'Content-Length': String(zipBuf.length),
-        'Content-Disposition': `attachment; filename="${zipFilename}"`,
+        'Content-Disposition': `attachment; filename="${zipFilename}"; filename*=UTF-8''${encodeURIComponent(zipFilename)}`,
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',
       },
     });

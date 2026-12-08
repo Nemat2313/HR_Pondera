@@ -510,44 +510,50 @@ export default function InvitationsTrackingView({
   };
 
   const handleBulkDownloadPdfs = async () => {
-    const targetNos =
+    const targetRows =
       selectedNos.length > 0
-        ? selectedNos
-        : filtered.map((r) => r.invitation_no);
+        ? rows.filter((r) => selectedSet.has(r.invitation_no))
+        : filtered;
+    const targetNos = targetRows
+      .filter((r) => r.hasPdfOnDisk)
+      .map((r) => r.invitation_no);
 
-    if (targetNos.length === 0) return;
+    if (targetNos.length === 0) {
+      setBanner({
+        type: 'error',
+        text: 'Seçilen davetiyelere ait sunucuda arşivli PDF bulunamadı.',
+      });
+      return;
+    }
 
     setDownloadingBulkPdf(true);
     setBanner(null);
     try {
-      const res = await fetch('/api/invitations/pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invitation_nos: targetNos }),
-      });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => null);
-        setBanner({
-          type: 'error',
-          text: errJson?.message || 'PDF dosyaları indirilemedi.',
-        });
-        return;
-      }
+      // Use a native HTML POST form download instead of fetch()+blob:+revokeObjectURL()
+      // so Microsoft Edge / Safari / Chrome stream large ZIPs (100+ PDFs) directly through
+      // the browser download manager without blob revocation ("Network issue") errors.
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '/api/invitations/pdf';
+      form.style.display = 'none';
 
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      const dateStr = new Date().toISOString().slice(0, 10);
-      a.href = url;
-      a.download = `Pondera_MVD_Davetiyeler_${targetNos.length}_Adet_${dateStr}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = 'invitation_nos';
+      input.value = JSON.stringify(targetNos);
+      form.appendChild(input);
+
+      document.body.appendChild(form);
+      form.submit();
+      setTimeout(() => {
+        try {
+          form.remove();
+        } catch {}
+      }, 2000);
 
       setBanner({
         type: 'success',
-        text: `${targetNos.length} adet davetiye PDF dosyası ZIP arşivi olarak indirildi.`,
+        text: `${targetNos.length} adet davetiye PDF dosyası ZIP arşivi olarak indirilmeye başlandı.`,
       });
     } catch {
       setBanner({
@@ -555,7 +561,7 @@ export default function InvitationsTrackingView({
         text: 'Toplu PDF indirme sırasında bağlantı hatası oluştu.',
       });
     } finally {
-      setDownloadingBulkPdf(false);
+      setTimeout(() => setDownloadingBulkPdf(false), 1500);
     }
   };
 
