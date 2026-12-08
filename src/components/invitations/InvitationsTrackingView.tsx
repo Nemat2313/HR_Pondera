@@ -98,6 +98,7 @@ interface SummaryInfo {
   unmatchedCount: number;
   pdfSavedCount: number;
   lastSyncAt: string;
+  syncInProgress?: boolean;
 }
 
 export default function InvitationsTrackingView({
@@ -153,25 +154,45 @@ export default function InvitationsTrackingView({
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
-  const fetchInvitations = async (autoSync = false) => {
-    setLoading(true);
+  const prevTotalRef = useRef<number>(0);
+
+  const fetchInvitations = async (autoSync = false, silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const res = await fetch(`/api/invitations${autoSync ? '?autoSync=true' : ''}`);
+      const res = await fetch(`/api/invitations${autoSync ? '?autoSync=true' : ''}`, {
+        cache: 'no-store',
+      });
       const json = await res.json();
       if (json?.success) {
-        setRows(Array.isArray(json.data) ? json.data : []);
-        if (json.summary) setSummary(json.summary);
+        const nextRows = Array.isArray(json.data) ? json.data : [];
+        setRows(nextRows);
+        if (json.summary) {
+          setSummary(json.summary);
+          if (prevTotalRef.current > 0 && json.summary.total > prevTotalRef.current) {
+            setAppsRefreshKey((k) => k + 1);
+          }
+          prevTotalRef.current = json.summary.total;
+        }
       }
     } catch {
       // ignore
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchInvitations(false);
+    fetchInvitations(false, false);
   }, []);
+
+  // Auto-refresh UI silently: every 5s while background Zoho IMAP sync is running, otherwise every 60s
+  useEffect(() => {
+    const intervalMs = summary.syncInProgress ? 5000 : 60000;
+    const timer = setInterval(() => {
+      void fetchInvitations(false, true);
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [summary.syncInProgress]);
 
   const handleSyncZohoImap = async () => {
     if (user?.role === 'viewer') {
@@ -375,10 +396,8 @@ export default function InvitationsTrackingView({
     return Array.from(set).sort().reverse();
   }, [rows]);
 
-  const filtered = useMemo(() => {
+  const baseFiltered = useMemo(() => {
     return rows.filter((r) => {
-      if (filterMode === 'MATCHED' && !r.matched_sicil_no) return false;
-      if (filterMode === 'UNMATCHED' && r.matched_sicil_no) return false;
       if (nationalityFilter !== 'ALL' && r.nationality_tr !== nationalityFilter) return false;
       if (purposeFilter === 'FAMILY' && !String(r.purpose_of_entry || '').toUpperCase().includes('ЧЛЕН СЕМЬИ')) {
         return false;
@@ -405,14 +424,42 @@ export default function InvitationsTrackingView({
         r.pdf_filename.toLowerCase().includes(q)
       );
     });
-  }, [rows, filterMode, nationalityFilter, purposeFilter, mailDateFilter, search]);
+  }, [rows, nationalityFilter, purposeFilter, mailDateFilter, search]);
 
-  const hasActiveFilters =
-    filterMode !== 'ALL' ||
+  const filtered = useMemo(() => {
+    return baseFiltered.filter((r) => {
+      if (filterMode === 'MATCHED' && !r.matched_sicil_no) return false;
+      if (filterMode === 'UNMATCHED' && r.matched_sicil_no) return false;
+      return true;
+    });
+  }, [baseFiltered, filterMode]);
+
+  const hasNonModeFilters =
     nationalityFilter !== 'ALL' ||
     purposeFilter !== 'ALL' ||
     mailDateFilter !== 'ALL' ||
     Boolean(search.trim());
+
+  const kpiSummary = useMemo(() => {
+    if (!hasNonModeFilters) {
+      return {
+        total: summary.total,
+        matchedCount: summary.matchedCount,
+        unmatchedCount: summary.unmatchedCount,
+        pdfSavedCount: summary.pdfSavedCount,
+      };
+    }
+    const matchedCount = baseFiltered.filter((r) => Boolean(r.matched_sicil_no)).length;
+    const pdfSavedCount = baseFiltered.filter((r) => r.hasPdfOnDisk).length;
+    return {
+      total: baseFiltered.length,
+      matchedCount,
+      unmatchedCount: baseFiltered.length - matchedCount,
+      pdfSavedCount,
+    };
+  }, [hasNonModeFilters, baseFiltered, summary]);
+
+  const hasActiveFilters = filterMode !== 'ALL' || hasNonModeFilters;
 
   // Reset to page 1 when filters change
   useEffect(() => {
@@ -766,14 +813,30 @@ export default function InvitationsTrackingView({
           }`}
         >
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>{lang === 'ru' ? 'Всего приглашений МВД' : 'Toplam Gelen MVD Davetiyesi'}</span>
+            <span>
+              {hasNonModeFilters
+                ? lang === 'ru'
+                  ? 'По фильтру (приглашения МВД)'
+                  : 'Filtreli Gelen MVD Davetiyesi'
+                : lang === 'ru'
+                ? 'Всего приглашений МВД'
+                : 'Toplam Gelen MVD Davetiyesi'}
+            </span>
             <FileText className="w-4 h-4 text-sky-500" />
           </div>
           <div className="text-2xl text-slate-900 dark:text-white">
-            {summary.total} <span className="text-xs text-slate-400">Adet PDF</span>
+            {kpiSummary.total} <span className="text-xs text-slate-400">Adet PDF</span>
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Sunucuda Arşivli PDF: <strong>{summary.pdfSavedCount}</strong> (~{summary.total * 165} KB)
+            {hasNonModeFilters ? (
+              <>
+                Genel Toplam: <strong>{summary.total}</strong> PDF • Arşivli: <strong>{kpiSummary.pdfSavedCount}</strong>
+              </>
+            ) : (
+              <>
+                Sunucuda Arşivli PDF: <strong>{kpiSummary.pdfSavedCount}</strong> (~{kpiSummary.total * 165} KB)
+              </>
+            )}
           </div>
         </div>
 
@@ -790,10 +853,12 @@ export default function InvitationsTrackingView({
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="text-2xl text-emerald-600 dark:text-emerald-400">
-            {summary.matchedCount} <span className="text-xs text-slate-400">Personel</span>
+            {kpiSummary.matchedCount} <span className="text-xs text-slate-400">Personel</span>
           </div>
           <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
-            PDF adı otomatik {'{Sicil}_{Ad_Soyad}.pdf'} yapıldı
+            {hasNonModeFilters
+              ? `Genel Eşleşen: ${summary.matchedCount} • PDF adı otomatik eşleşti`
+              : 'PDF adı otomatik {Sicil}_{Ad_Soyad}.pdf yapıldı'}
           </div>
         </div>
 
@@ -810,10 +875,12 @@ export default function InvitationsTrackingView({
             <Clock className="w-4 h-4 text-amber-500" />
           </div>
           <div className="text-2xl text-amber-600 dark:text-amber-400">
-            {summary.unmatchedCount} <span className="text-xs text-slate-400">Aday</span>
+            {kpiSummary.unmatchedCount} <span className="text-xs text-slate-400">Aday</span>
           </div>
           <div className="text-[11px] text-amber-700 dark:text-amber-300">
-            eBA&apos;ya girildiğinde veya manuel seçimle sicile bağlanır
+            {hasNonModeFilters
+              ? `Genel Bekleyen: ${summary.unmatchedCount} • eBA sicili bekleyen`
+              : "eBA'ya girildiğinde veya manuel seçimle sicile bağlanır"}
           </div>
         </div>
 
@@ -822,13 +889,19 @@ export default function InvitationsTrackingView({
             <span>{lang === 'ru' ? 'Ежедневная рассылка' : 'Sabah Otomatik Mail & TG Bildirimi'}</span>
             <ShieldCheck className="w-4 h-4 text-indigo-500" />
           </div>
-          <div className="text-lg text-indigo-600 dark:text-indigo-400 font-semibold">
-            Her Sabah 09:10 (MSK)
+          <div className="text-lg text-indigo-600 dark:text-indigo-400 font-semibold flex items-center gap-2">
+            <span>Her Sabah 09:10 (MSK)</span>
+            {summary.syncInProgress && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-100 text-sky-700 dark:bg-sky-900/50 dark:text-sky-300">
+                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                Taranıyor...
+              </span>
+            )}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
             {summary.lastSyncAt
-              ? `Son Mail Tarama: ${new Date(summary.lastSyncAt).toLocaleString('tr-TR')}`
-              : 'Her 15 dk otomatik Zoho IMAP kontrolü'}
+              ? `Son Mail Tarama: ${new Date(summary.lastSyncAt).toLocaleString('tr-TR')} • 5 dk otomatik`
+              : 'Her 5 dk otomatik Zoho IMAP kontrolü'}
           </div>
         </div>
       </div>
@@ -872,9 +945,9 @@ export default function InvitationsTrackingView({
                 onChange={(e) => setFilterMode(e.target.value as 'ALL' | 'MATCHED' | 'UNMATCHED')}
                 className="bg-transparent text-xs text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer"
               >
-                <option value="ALL">Tüm Durumlar ({rows.length})</option>
-                <option value="MATCHED">Sicil Eşleşenler ({summary.matchedCount})</option>
-                <option value="UNMATCHED">Bekleyen Adaylar ({summary.unmatchedCount})</option>
+                <option value="ALL">Tüm Durumlar ({kpiSummary.total})</option>
+                <option value="MATCHED">Sicil Eşleşenler ({kpiSummary.matchedCount})</option>
+                <option value="UNMATCHED">Bekleyen Adaylar ({kpiSummary.unmatchedCount})</option>
               </select>
             </div>
 

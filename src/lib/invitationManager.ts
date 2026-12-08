@@ -1022,6 +1022,32 @@ export function upsertParsedInvitationToDb(
 let isImapSyncInFlight = false;
 let lastImapAttemptMs = 0;
 
+export function isZohoImapSyncInFlight(): boolean {
+  return isImapSyncInFlight;
+}
+
+export function ensureZohoInvitationAutoSyncDaemon(): void {
+  const g = globalThis as unknown as { __ponderaZohoInvSyncDaemonStarted?: boolean };
+  if (g.__ponderaZohoInvSyncDaemonStarted) return;
+  g.__ponderaZohoInvSyncDaemonStarted = true;
+
+  // Initial check 15 seconds after server startup so newly forwarded mails are pulled immediately
+  const initialTimer = setTimeout(() => {
+    try {
+      triggerBackgroundZohoSyncIfStale(3 * 60 * 1000, 200);
+    } catch {}
+  }, 15_000);
+  if (typeof initialTimer.unref === 'function') initialTimer.unref();
+
+  // Autonomous 24/7 server-side polling every 5 minutes (works even when no browser tab is open)
+  const intervalTimer = setInterval(() => {
+    try {
+      triggerBackgroundZohoSyncIfStale(4 * 60 * 1000, 200);
+    } catch {}
+  }, 5 * 60 * 1000);
+  if (typeof intervalTimer.unref === 'function') intervalTimer.unref();
+}
+
 export function triggerBackgroundZohoSyncIfStale(
   minAgeMs = 5 * 60 * 1000,
   maxMessages = 180,

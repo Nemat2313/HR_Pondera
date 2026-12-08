@@ -6,7 +6,9 @@ import { resolveRequestRlsScope } from '@/lib/auth';
 import { matchesEffectiveRegion, matchesProjectScope } from '@/lib/regionSiteHelper';
 import {
   ensureInvitationsTables,
+  ensureZohoInvitationAutoSyncDaemon,
   getInvitationsUploadDir,
+  isZohoImapSyncInFlight,
   manuallyLinkInvitationToEmployee,
   MvdInvitationRecord,
   parseAndSaveUploadedInvitationPdf,
@@ -26,6 +28,7 @@ export async function GET(request: Request) {
 
     const db = getDb();
     ensureInvitationsTables(db);
+    ensureZohoInvitationAutoSyncDaemon();
 
     const lastSyncRow = db
       .prepare('SELECT value FROM system_info WHERE key = ?')
@@ -87,6 +90,7 @@ export async function GET(request: Request) {
         unmatchedCount,
         pdfSavedCount,
         lastSyncAt: updatedSyncRow?.value || '',
+        syncInProgress: isZohoImapSyncInFlight(),
       },
       data: enriched,
     });
@@ -104,6 +108,7 @@ export async function POST(request: Request) {
     const action = String(body?.action || 'sync_imap');
     const db = getDb();
     ensureInvitationsTables(db);
+    ensureZohoInvitationAutoSyncDaemon();
 
     if (action === 'sync_imap') {
       const maxMessages = Number(body?.maxMessages || 300);
