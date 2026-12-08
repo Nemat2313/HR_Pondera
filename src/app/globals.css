@@ -66,12 +66,12 @@
   align-items: flex-end;
   justify-content: flex-start;
   gap: 0;
-  padding: 6px 10px 0 6px;
-  border-bottom: 2px solid #0d9488;
-  background: linear-gradient(180deg, #dce5f0 0%, #cfdbe8 100%);
+  padding: 4px 10px 0 6px;
+  border-bottom: 2px solid #199b88;
+  background: linear-gradient(180deg, #e4edf6 0%, #d7e3ef 100%);
   border-top-left-radius: 14px;
   border-top-right-radius: 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 2px 6px rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 2px 6px rgba(15, 23, 42, 0.07);
 }
 .dark .pondera-ribbon-bar {
   border-bottom: 2px solid #14b8a6;
@@ -103,10 +103,10 @@
 
 .pondera-ribbon-tab--inactive {
   z-index: 5;
-  color: #f8fafc;
-  background: linear-gradient(180deg, #0e9f8e 0%, #0f766e 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  filter: drop-shadow(2px 0 2px rgba(15, 23, 42, 0.18));
+  color: #ffffff;
+  background: linear-gradient(180deg, #2cc3ae 0%, #199b88 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  filter: drop-shadow(2px 0 2px rgba(15, 23, 42, 0.16));
 }
 .pondera-ribbon-tab--inactive:hover {
   filter: brightness(1.08) drop-shadow(2px 0 3px rgba(15, 23, 42, 0.24));

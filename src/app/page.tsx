@@ -639,7 +639,7 @@ export default function Home() {
         )}
 
         {effectiveTab === 'report_proposals' && !isIdariOnly && (
-          <div className="p-3 sm:p-4 lg:p-5 max-w-[1600px] mx-auto">
+          <div className="px-3 sm:px-4 lg:px-5 pt-1.5 sm:pt-2 pb-4 max-w-[1600px] mx-auto">
             <ReportProposalsView
               initialTab={proposalInitialTab}
               onNavigateToPersonnel={handleNavigateToPersonnel}
