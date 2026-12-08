@@ -20,7 +20,7 @@ import {
 import { checkAndSendQuotaAlerts } from '@/lib/quotaManager';
 import {
   sendDailyInvitationsSummaryNotification,
-  syncZohoInvitationsIfStale,
+  triggerBackgroundZohoSyncIfStale,
 } from '@/lib/invitationManager';
 import { checkAndRunScheduledEbaSync } from '@/lib/ebaSyncManager';
 import { checkAndRunScheduledEbaScansSync } from '@/lib/ebaScansSyncManager';
@@ -112,10 +112,10 @@ export async function GET(request: Request) {
     const nowMs = Date.now();
     const msk = getMoscowTimeParts();
 
-    // 0. Always auto-sync Zoho Mail (ikbildirim@pondera.ru) for new MVD Invitation PDFs every 5 minutes
-    // (decoupled from the narrow 2-minute quarter-hour window so forwarded invitations are never missed)
+    // 0. Trigger non-blocking background Zoho Mail (ikbildirim@pondera.ru) sync every 5 minutes
+    // so /api/telegram/cron responds immediately without blocking Node.js or Nginx.
     try {
-      syncZohoInvitationsIfStale(5 * 60 * 1000, 200, db);
+      triggerBackgroundZohoSyncIfStale(5 * 60 * 1000, 180, db);
     } catch {}
 
     // 1. Check 15-minute VKS Notification Report strictly at :00 (60), :15, :30, :45 of each hour

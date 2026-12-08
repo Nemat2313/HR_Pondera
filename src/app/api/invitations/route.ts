@@ -13,7 +13,7 @@ import {
   rematchAllInvitationsInDb,
   sendDailyInvitationsSummaryNotification,
   syncZohoInvitationsFromImap,
-  syncZohoInvitationsIfStale,
+  triggerBackgroundZohoSyncIfStale,
 } from '@/lib/invitationManager';
 
 export const runtime = 'nodejs';
@@ -31,15 +31,12 @@ export async function GET(request: Request) {
       .prepare('SELECT value FROM system_info WHERE key = ?')
       .get('invitations_last_imap_sync') as { value?: string } | undefined;
 
-    // Auto-sync when explicitly requested, never synced yet, or last sync is older than 3 minutes
+    // Trigger non-blocking background Zoho sync if requested or stale (> 3 min)
+    // Never block GET /api/invitations on IMAP network I/O so the UI loads instantaneously.
     if (autoSync || !lastSyncRow?.value) {
-      try {
-        syncZohoInvitationsFromImap(300, db);
-      } catch {}
+      triggerBackgroundZohoSyncIfStale(0, 200, db);
     } else {
-      try {
-        syncZohoInvitationsIfStale(3 * 60 * 1000, 180, db);
-      } catch {}
+      triggerBackgroundZohoSyncIfStale(3 * 60 * 1000, 180, db);
     }
 
     const { scopeType, scopeVal } = resolveRequestRlsScope(request);
@@ -109,8 +106,8 @@ export async function POST(request: Request) {
     ensureInvitationsTables(db);
 
     if (action === 'sync_imap') {
-      const maxMessages = Number(body?.maxMessages || 500);
-      const res = syncZohoInvitationsFromImap(maxMessages, db);
+      const maxMessages = Number(body?.maxMessages || 300);
+      const res = await syncZohoInvitationsFromImap(maxMessages, db);
       return NextResponse.json(res);
     }
 
@@ -123,7 +120,7 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      const res = parseAndSaveUploadedInvitationPdf(fileName, pdfBase64, db);
+      const res = await parseAndSaveUploadedInvitationPdf(fileName, pdfBase64, db);
       return NextResponse.json(res);
     }
 

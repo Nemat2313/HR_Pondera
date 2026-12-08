@@ -814,7 +814,7 @@ def sync_imap_invitations(payload: dict) -> dict:
         # 3) UNSEEN (up to 200 most recent unread messages)
         candidate_id_set = set()
         if total_msgs > 0:
-            tail_count = max(120, min(max_messages, 500))
+            tail_count = max(120, min(max_messages, 250))
             tail_start = max(1, total_msgs - tail_count + 1)
             for seq_num in range(tail_start, total_msgs + 1):
                 candidate_id_set.add(seq_num)
@@ -900,8 +900,8 @@ def sync_imap_invitations(payload: dict) -> dict:
                         seen_petitions_this_run.add(pet_no)
                     ids_to_fetch.append(mid)
 
-            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (newest first, cap 100 per run)
-            for mid in ids_to_fetch[:100]:
+            # Pass 2: Download full RFC822 (with PDF) ONLY for genuinely new candidate emails (newest first, cap 45 per run)
+            for mid in ids_to_fetch[:45]:
                 t_f, msg_data = conn.fetch(mid, "(RFC822)")
                 if t_f != "OK" or not msg_data:
                     continue

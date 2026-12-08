@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { spawnSync } from 'child_process';
+import { spawn } from 'child_process';
 import { getDb } from '@/lib/db';
 import { getSmtpConfig, sendCustomExecutiveEmail } from '@/lib/emailNotifier';
 import { sendTelegramMessage } from '@/lib/telegramNotifier';
@@ -685,41 +685,86 @@ export function matchInvitationAgainstPersonnel(
   };
 }
 
-function runPythonInvitationHelper(payload: Record<string, any>): any {
+function runPythonInvitationHelperAsync(payload: Record<string, any>): Promise<any> {
   const scriptPath = path.join(process.cwd(), 'scripts', 'gosuslugi_rpa', 'zoho_invitation_sync.py');
   const inputJson = JSON.stringify(payload);
   const candidates = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
 
-  let lastErr = '';
-  for (const bin of candidates) {
-    try {
-      const res = spawnSync(bin, [scriptPath], {
-        input: inputJson,
-        encoding: 'utf-8',
-        timeout: 180000,
-        maxBuffer: 120 * 1024 * 1024,
+  const tryBin = (bin: string): Promise<any> =>
+    new Promise((resolve, reject) => {
+      const child = spawn(bin, [scriptPath], {
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
-      if (res.error) {
-        lastErr = res.error.message;
-        continue;
-      }
-      const stdout = String(res.stdout || '').trim();
-      if (stdout) {
-        const lines = stdout.split(/\r?\n/).filter(Boolean);
-        return JSON.parse(lines[lines.length - 1]);
-      }
-      if (res.stderr) {
-        lastErr = String(res.stderr).trim();
-      }
-    } catch (e: any) {
-      lastErr = e?.message || 'Python helper error';
-    }
-  }
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
 
-  return {
-    success: false,
-    message: lastErr || 'Python davetiye okuyucu çalıştırılamadı.',
-  };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        reject(new Error('Zoho IMAP tarama zaman aşımına uğradı (120s).'));
+      }, 120000);
+
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf-8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf-8');
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      child.on('close', () => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        const trimmed = stdout.trim();
+        if (trimmed) {
+          try {
+            const lines = trimmed.split(/\r?\n/).filter(Boolean);
+            resolve(JSON.parse(lines[lines.length - 1]));
+            return;
+          } catch (e: any) {
+            reject(new Error(e?.message || 'Python JSON parse error'));
+            return;
+          }
+        }
+        reject(new Error(stderr.trim() || 'Python davetiye okuyucu çıktı üretmedi.'));
+      });
+
+      try {
+        child.stdin.write(inputJson);
+        child.stdin.end();
+      } catch (e: any) {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(e);
+        }
+      }
+    });
+
+  return (async () => {
+    let lastErr = '';
+    for (const bin of candidates) {
+      try {
+        return await tryBin(bin);
+      } catch (e: any) {
+        lastErr = e?.message || 'Python helper error';
+      }
+    }
+    return {
+      success: false,
+      message: lastErr || 'Python davetiye okuyucu çalıştırılamadı.',
+    };
+  })();
 }
 
 export function upsertParsedInvitationToDb(
@@ -975,19 +1020,21 @@ export function upsertParsedInvitationToDb(
 }
 
 let isImapSyncInFlight = false;
+let lastImapAttemptMs = 0;
 
-export function syncZohoInvitationsIfStale(
+export function triggerBackgroundZohoSyncIfStale(
   minAgeMs = 5 * 60 * 1000,
-  maxMessages = 200,
+  maxMessages = 180,
   dbInstance?: any
-): {
-  ran: boolean;
-  reason?: string;
-  result?: ReturnType<typeof syncZohoInvitationsFromImap>;
-} {
+): { triggered: boolean; reason: string } {
   if (isImapSyncInFlight) {
-    return { ran: false, reason: 'in_flight' };
+    return { triggered: false, reason: 'in_flight' };
   }
+  const now = Date.now();
+  if (now - lastImapAttemptMs < 60 * 1000) {
+    return { triggered: false, reason: 'cooldown' };
+  }
+
   const db = dbInstance || getDb();
   ensureInvitationsTables(db);
 
@@ -997,19 +1044,20 @@ export function syncZohoInvitationsIfStale(
 
   if (lastSyncRow?.value) {
     const lastMs = Date.parse(lastSyncRow.value);
-    if (Number.isFinite(lastMs) && Date.now() - lastMs < minAgeMs) {
-      return { ran: false, reason: 'fresh' };
+    if (Number.isFinite(lastMs) && now - lastMs < minAgeMs) {
+      return { triggered: false, reason: 'fresh' };
     }
   }
 
-  const res = syncZohoInvitationsFromImap(maxMessages, db);
-  return { ran: true, result: res };
+  lastImapAttemptMs = now;
+  void syncZohoInvitationsFromImap(maxMessages, db).catch(() => {});
+  return { triggered: true, reason: 'started_background' };
 }
 
-export function syncZohoInvitationsFromImap(
+export async function syncZohoInvitationsFromImap(
   maxMessages = 500,
   dbInstance?: any
-): {
+): Promise<{
   success: boolean;
   message: string;
   scannedEmails: number;
@@ -1018,7 +1066,7 @@ export function syncZohoInvitationsFromImap(
   matchedCount: number;
   savedItems: Array<{ invitation_no: string; matched_sicil_no: string; pdf_filename: string }>;
   latestInboxPreview?: Array<{ date: string; from: string; subject: string }>;
-} {
+}> {
   if (isImapSyncInFlight) {
     return {
       success: true,
@@ -1031,6 +1079,7 @@ export function syncZohoInvitationsFromImap(
     };
   }
   isImapSyncInFlight = true;
+  lastImapAttemptMs = Date.now();
   try {
   const db = dbInstance || getDb();
   ensureInvitationsTables(db);
@@ -1071,7 +1120,7 @@ export function syncZohoInvitationsFromImap(
     if (r.invitation_no) existingInvitationNos.push(String(r.invitation_no).trim().toUpperCase());
   }
 
-  const pyRes = runPythonInvitationHelper({
+  const pyRes = await runPythonInvitationHelperAsync({
     action: 'sync_imap',
     imap_host: smtp.imapHost || 'imappro.zoho.com',
     imap_port: smtp.imapPort || 993,
@@ -1139,23 +1188,23 @@ export function syncZohoInvitationsFromImap(
   }
 }
 
-export function parseAndSaveUploadedInvitationPdf(
+export async function parseAndSaveUploadedInvitationPdf(
   fileName: string,
   pdfBase64: string,
   dbInstance?: any
-): {
+): Promise<{
   success: boolean;
   skippedDuplicate?: boolean;
   message: string;
   invitation_no?: string;
   matched_sicil_no?: string;
   pdf_filename?: string;
-} {
+}> {
   const db = dbInstance || getDb();
   ensureInvitationsTables(db);
 
   const cleanB64 = pdfBase64.replace(/^data:application\/pdf;base64,/i, '').trim();
-  const pyRes = runPythonInvitationHelper({
+  const pyRes = await runPythonInvitationHelperAsync({
     action: 'parse_pdf',
     pdf_base64: cleanB64,
     subject: fileName,
@@ -1382,7 +1431,7 @@ export async function sendDailyInvitationsSummaryNotification(options?: {
 
   // Sync latest Zoho IMAP emails before sending notification
   try {
-    syncZohoInvitationsFromImap(300, db);
+    await syncZohoInvitationsFromImap(200, db);
   } catch {}
 
   let rows: MvdInvitationRecord[] = [];
