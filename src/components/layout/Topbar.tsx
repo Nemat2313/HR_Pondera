@@ -18,6 +18,7 @@ import {
   ChevronDown,
   Sun,
   Moon,
+  Loader2,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -66,12 +67,17 @@ export default function Topbar({
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showEbaMenu, setShowEbaMenu] = useState(false);
+  const [showZupMenu, setShowZupMenu] = useState(false);
+  const [zupUploading, setZupUploading] = useState(false);
+  const [zupUploadMsg, setZupUploadMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [alertsCount, setAlertsCount] = useState(0);
 
   const notificationRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
   const ebaMenuRef = useRef<HTMLDivElement>(null);
+  const zupMenuRef = useRef<HTMLDivElement>(null);
+  const zupFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (user?.role === 'idari_isler') return;
@@ -108,10 +114,68 @@ export default function Topbar({
       if (ebaMenuRef.current && !ebaMenuRef.current.contains(event.target as Node)) {
         setShowEbaMenu(false);
       }
+      if (zupMenuRef.current && !zupMenuRef.current.contains(event.target as Node)) {
+        setShowZupMenu(false);
+      }
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const handleZupExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (/(^|[\s._-])(eba|real|tam[\s._-]*liste)([\s._-]|$)/i.test(lowerName) && !/zup|зуп|1c|1с|personel_list/i.test(lowerName)) {
+      setZupUploadMsg({
+        type: 'error',
+        text:
+          lang === 'ru'
+            ? 'Этот файл похож на выгрузку eBA (Real)! Загружайте eBA через зелёную кнопку «eBA» слева.'
+            : 'Bu dosya eBA (Real) listesine benziyor! eBA listesini lütfen soldaki yeşil "eBA" kutusundan yükleyin.',
+      });
+      return;
+    }
+
+    setZupUploading(true);
+    setZupUploadMsg(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/zup', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: formData,
+      });
+      const json = await res.json();
+      if (json?.success) {
+        const countNum = Number(json.uploadedCount ?? json.summary?.zupOfficialTotal ?? 0);
+        const repDate = json.reportDate || json.metadata?.zupDate || '';
+        setZupUploadMsg({
+          type: 'success',
+          text:
+            lang === 'ru'
+              ? `1С ЗУП успешно загружен (${countNum.toLocaleString('ru-RU')} сотр., ${repDate}). Страница обновляется...`
+              : `1C ZUP listesi yüklendi (${countNum.toLocaleString('tr-TR')} personel, ${repDate}). Sayfa yenileniyor...`,
+        });
+        setTimeout(() => window.location.reload(), 1100);
+      } else {
+        setZupUploadMsg({
+          type: 'error',
+          text: json?.message || (lang === 'ru' ? 'Ошибка загрузки файла 1С ЗУП.' : '1C ZUP dosyası yüklenemedi.'),
+        });
+      }
+    } catch {
+      setZupUploadMsg({
+        type: 'error',
+        text: lang === 'ru' ? 'Ошибка соединения при загрузке 1С ЗУП.' : '1C ZUP yüklenirken bağlantı hatası oluştu.',
+      });
+    } finally {
+      setZupUploading(false);
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -281,7 +345,10 @@ export default function Topbar({
             <div className="relative" ref={ebaMenuRef}>
               <button
                 type="button"
-                onClick={() => setShowEbaMenu((prev) => !prev)}
+                onClick={() => {
+                  setShowZupMenu(false);
+                  setShowEbaMenu((prev) => !prev);
+                }}
                 className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100/90 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 border border-emerald-200/80 dark:border-emerald-800/60 hover:border-emerald-400 text-emerald-900 dark:text-emerald-300 rounded-xl leading-tight transition-colors cursor-pointer"
                 title={`eBA Real Liste Güncelleme: ${dataFreshness || '—'}${dataFreshnessTime ? ` ${dataFreshnessTime} (MSK)` : ''} — Tıklayarak eBA Excel yükleyin`}
               >
@@ -348,8 +415,8 @@ export default function Topbar({
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                       <span>
                         {lang === 'ru'
-                          ? 'Только для выгрузки eBA (Real). Официальный список 1С ЗУП загружается в разделе «Сверка 1С ЗУП ↔ eBA».'
-                          : 'Sadece eBA (Real) personel listesi içindir. 1C ZUP resmi listesini buraya yüklemeyin (Resmi & Real Karşılaştırma sayfasından yüklenir).'}
+                          ? 'Только для выгрузки eBA (Real). Официальный список 1С ЗУП загружается через фиолетовую кнопку «1C ZUP» справа.'
+                          : 'Sadece eBA (Real) personel listesi içindir. 1C ZUP resmi listesini buraya yüklemeyin (sağdaki mor 1C ZUP kutusundan yüklenir).'}
                       </span>
                     </div>
                   </div>
@@ -358,22 +425,109 @@ export default function Topbar({
             </div>
 
             {zupFreshness && (
-              <div
-                className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50/90 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/60 text-indigo-900 dark:text-indigo-300 rounded-xl leading-tight"
-                title={`1C ZUP Resmi Liste Güncelleme: ${zupFreshness}${zupFreshnessTime ? ` ${zupFreshnessTime} (MSK)` : ''}`}
-              >
-                <span className="inline-flex rounded-full h-2 w-2 bg-indigo-500 shrink-0"></span>
-                <div className="flex flex-col items-start">
-                  <div className="flex items-center gap-1 text-[11px] font-semibold text-indigo-950 dark:text-indigo-200">
-                    <span>1C ZUP:</span>
-                    <span>{zupFreshness}</span>
+              <div className="relative hidden lg:block" ref={zupMenuRef}>
+                <input
+                  ref={zupFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleZupExcelUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEbaMenu(false);
+                    setZupUploadMsg(null);
+                    setShowZupMenu((prev) => !prev);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50/90 hover:bg-indigo-100/90 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 border border-indigo-200/80 dark:border-indigo-800/60 hover:border-indigo-400 text-indigo-900 dark:text-indigo-300 rounded-xl leading-tight transition-colors cursor-pointer"
+                  title={`1C ZUP Resmi Liste Güncelleme: ${zupFreshness}${zupFreshnessTime ? ` ${zupFreshnessTime} (MSK)` : ''} — Tıklayarak 1C ZUP Excel yükleyin`}
+                >
+                  <span className="inline-flex rounded-full h-2 w-2 bg-indigo-500 shrink-0"></span>
+                  <div className="flex flex-col items-start">
+                    <div className="flex items-center gap-1 text-[11px] font-semibold text-indigo-950 dark:text-indigo-200">
+                      <span>1C ZUP:</span>
+                      <span>{zupFreshness}</span>
+                    </div>
+                    {zupFreshnessTime && (
+                      <span className="text-[9.5px] font-medium text-indigo-700/90 dark:text-indigo-400/90">
+                        🕒 {zupFreshnessTime}
+                      </span>
+                    )}
                   </div>
-                  {zupFreshnessTime && (
-                    <span className="text-[9.5px] font-medium text-indigo-700/90 dark:text-indigo-400/90">
-                      🕒 {zupFreshnessTime}
-                    </span>
-                  )}
-                </div>
+                  <ChevronDown className="w-3 h-3 text-indigo-700 dark:text-indigo-400 shrink-0 ml-0.5" />
+                </button>
+
+                {showZupMenu && (
+                  <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-[#1E293B] rounded-2xl shadow-2xl border border-indigo-200/80 dark:border-slate-700 overflow-hidden z-50">
+                    <div className="px-4 py-3 bg-indigo-50/80 dark:bg-indigo-950/50 border-b border-indigo-100 dark:border-slate-700 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-indigo-500" />
+                        <div>
+                          <div className="text-xs font-bold text-indigo-950 dark:text-indigo-100">
+                            {lang === 'ru' ? '1С ЗУП — Официальная база' : '1C ZUP — Resmi Personel Listesi'}
+                          </div>
+                          <div className="text-[10.5px] text-indigo-700 dark:text-indigo-400">
+                            {lang === 'ru' ? 'Обновлено:' : 'Son Güncelleme:'} {zupFreshness || '—'}
+                            {zupFreshnessTime ? ` • ${zupFreshnessTime} (MSK)` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowZupMenu(false)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="p-3.5 space-y-3">
+                      <button
+                        type="button"
+                        disabled={zupUploading || user?.role === 'viewer'}
+                        onClick={() => zupFileInputRef.current?.click()}
+                        className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                      >
+                        {zupUploading ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <UploadCloud className="w-4 h-4" />
+                        )}
+                        <span>
+                          {zupUploading
+                            ? lang === 'ru'
+                              ? 'Загрузка 1С ЗУП...'
+                              : '1C ZUP Yükleniyor...'
+                            : lang === 'ru'
+                            ? 'Загрузить данные 1С ЗУП из Excel'
+                            : '1C ZUP Verileri Excel ile Yükle'}
+                        </span>
+                      </button>
+
+                      {zupUploadMsg && (
+                        <div
+                          className={`p-2.5 rounded-xl text-[11px] font-medium border ${
+                            zupUploadMsg.type === 'success'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                          }`}
+                        >
+                          {zupUploadMsg.text}
+                        </div>
+                      )}
+
+                      <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2 leading-snug">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <span>
+                          {lang === 'ru'
+                            ? 'Только для официального списка 1С ЗУП (Personel_List.xlsx). Файл eBA (Real) загружается через зелёную кнопку «eBA» слева.'
+                            : 'Sadece 1C ZUP (Resmi) personel listesi içindir (Personel_List.xlsx). eBA (Real) listesini buraya yüklemeyin (soldaki yeşil eBA kutusundan yüklenir).'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
