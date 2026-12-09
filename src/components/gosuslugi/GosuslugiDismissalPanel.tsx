@@ -33,6 +33,7 @@ import {
   FileText,
   ChevronUp,
   ChevronDown,
+  RotateCcw,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -2862,19 +2863,51 @@ export default function GosuslugiDismissalPanel({
                                 )}
                               </td>
                               <td className="py-2 px-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => handleCheckStatuses(true, undefined, [r])}
-                                  disabled={bridgeStatus.running || isCheckingStatus}
-                                  className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-40 cursor-pointer"
-                                  title={
-                                    lang === 'ru'
-                                      ? 'Проверить статус и скачать PDF/A4 для этой заявки'
-                                      : 'Bu başvuru için statü sorgula ve PDF/A4 indir'
-                                  }
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5" />
-                                </button>
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCheckStatuses(true, undefined, [r])}
+                                    disabled={bridgeStatus.running || isCheckingStatus}
+                                    className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-40 cursor-pointer"
+                                    title={
+                                      lang === 'ru'
+                                        ? 'Проверить статус и скачать PDF/A4 для этой заявки'
+                                        : 'Bu başvuru için statü sorgula ve PDF/A4 indir'
+                                    }
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const sic = String(r.sicil_no || '').trim();
+                                      setWorkers((prev) =>
+                                        prev.map((w) =>
+                                          String(w.sicil || '').trim() === sic
+                                            ? { ...w, selected: true }
+                                            : w
+                                        )
+                                      );
+                                      setSearchQuery(sic);
+                                      setActiveSubTab('candidates');
+                                      setToastMsg({
+                                        type: 'info',
+                                        text:
+                                          lang === 'ru'
+                                            ? `${r.worker_name || sic} открыт для повторной отправки (предыдущее № ${r.application_no || '—'}). Новая заявка заменит старую.`
+                                            : `${r.worker_name || sic} yeniden gönderim için açıldı (önceki № ${r.application_no || '—'}). Yeni başvuru eskisinin yerini alacaktır.`,
+                                      });
+                                    }}
+                                    className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 cursor-pointer"
+                                    title={
+                                      lang === 'ru'
+                                        ? 'Повторно отправить (Resend — заменит старую заявку)'
+                                        : 'Tekrar Gönder (Resend — eski başvurunun yerini alır)'
+                                    }
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
