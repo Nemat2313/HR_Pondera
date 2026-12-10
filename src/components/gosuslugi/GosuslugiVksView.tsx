@@ -4687,13 +4687,13 @@ export default function GosuslugiVksView({
           {/* Left: Icon + Title + Hover Tooltip + Status Badges */}
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <div
-              className="inline-flex items-center px-2.5 py-1 rounded-lg bg-white dark:bg-white/95 border border-slate-200/90 dark:border-slate-300 shadow-2xs select-none"
+              className="inline-flex items-center p-1 rounded-lg bg-white dark:bg-white/95 border border-slate-200/90 dark:border-slate-300 shadow-2xs select-none"
               title="Госуслуги (ЕПГУ 600585/1)"
             >
               <img
                 src="/gosuslugi-logo.png"
                 alt="госуслуги"
-                className="h-4 w-auto object-contain block"
+                className="h-7 w-7 object-contain block"
               />
             </div>
 

@@ -1152,10 +1152,24 @@ export function renderCorporateEmailShell(opts: {
   subtitle: string;
   bodyHtml: string;
   ctaLabel?: string;
+  titleLogoUrl?: string;
+  lang?: 'tr' | 'ru';
 }): string {
-  const cta = opts.ctaLabel || 'Canlı İK Yönetim Paneline Git →';
+  const isRu = opts.lang === 'ru';
+  const cta = opts.ctaLabel || (isRu ? 'Открыть панель управления HR →' : 'Canlı İK Yönetim Paneline Git →');
+  const titleLogoHtml = opts.titleLogoUrl
+    ? `<td align="left" valign="middle" width="60" style="padding-right: 14px;">
+         <table role="presentation" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="background-color: #ffffff; border-radius: 10px; padding: 5px;">
+           <tr>
+             <td>
+               <img src="${opts.titleLogoUrl}" alt="Госуслуги" width="44" height="44" style="display: block; border: 0; width: 44px; height: 44px; object-fit: contain;" />
+             </td>
+           </tr>
+         </table>
+       </td>`
+    : '';
   return `<!DOCTYPE html>
-<html lang="tr">
+<html lang="${isRu ? 'ru' : 'tr'}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1174,6 +1188,7 @@ export function renderCorporateEmailShell(opts: {
             <td bgcolor="${opts.headerBgHex}" style="background-color: ${opts.headerBgHex}; padding: 22px 28px;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
+                  ${titleLogoHtml}
                   <td valign="middle">
                     <span style="display: inline-block; padding: 3px 10px; background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.22); border-radius: 999px; color: #e2e8f0; font-size: 10.5px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase;">
                       ${opts.badgeText}
@@ -1741,7 +1756,7 @@ export function buildReportEmailHtml(
     };
   }
 
-  // --- REPORT 3: Gosuslugi (4 Notification Types: Hiring, Dismissal, Registration & VKS) ---
+  // --- REPORT 3: Gosuslugi (4 Notification Types — Full Russian for HR/Accounting) ---
   if (reportId === 'vks_gosuslugi') {
     const g = computeGosuslugiVksEmailSummary(db);
     const dAll = computeGosuslugiDailyAllTypesSummary(db, msk.dateIso);
@@ -1750,37 +1765,37 @@ export function buildReportEmailHtml(
     const isVksPeriod =
       isVks15MinNotificationEnabled(db) || [1, 4, 7, 10].includes(mskMonth) || dAll.dailyVks > 0;
 
-    const subject = `🔔 [Pondera Gosuslugi / МВД] Günlük Bildirim Raporu (${msk.dateDisplay} | Alım: ${dAll.dailyHiring}, Çıkış: ${dAll.dailyDismissal}, Reg: ${dAll.dailyRegistration}${isVksPeriod ? `, VKS: ${dAll.dailyVks}` : ''})`;
+    const subject = `🏛 [Pondera • Госуслуги МВД] Ежедневный отчёт за ${msk.dateDisplay} | Приём: ${dAll.dailyHiring}, Увольнение: ${dAll.dailyDismissal}, Рег.: ${dAll.dailyRegistration}${isVksPeriod ? `, ВКС: ${dAll.dailyVks}` : ''}`;
 
     const kpiHtml = renderKpiGrid4([
       {
-        label: 'İŞE ALIM (GÜNLÜK)',
+        label: 'ПРИЁМ (ЗА СУТКИ)',
         value: fmtNum(dAll.dailyHiring),
-        sub: `Arşiv Toplam: ${fmtNum(dAll.totalHiring)}`,
+        sub: `Всего в архиве: ${fmtNum(dAll.totalHiring)}`,
         bgHex: '#ecfdf5',
         borderHex: '#a7f3d0',
         valueHex: '#047857',
       },
       {
-        label: 'İŞTEN ÇIKIŞ (GÜNLÜK)',
+        label: 'УВОЛЬНЕНИЕ (ЗА СУТКИ)',
         value: fmtNum(dAll.dailyDismissal),
-        sub: `Arşiv Toplam: ${fmtNum(dAll.totalDismissal)}`,
+        sub: `Всего в архиве: ${fmtNum(dAll.totalDismissal)}`,
         bgHex: '#fff1f2',
         borderHex: '#fecdd3',
         valueHex: '#be123c',
       },
       {
-        label: 'REGİSTRATSİYA (GÜNLÜK)',
+        label: 'РЕГИСТРАЦИЯ (ЗА СУТКИ)',
         value: fmtNum(dAll.dailyRegistration),
-        sub: `Arşiv Toplam: ${fmtNum(dAll.totalRegistration)}`,
+        sub: `Всего в архиве: ${fmtNum(dAll.totalRegistration)}`,
         bgHex: '#eff6ff',
         borderHex: '#bfdbfe',
         valueHex: '#1d4ed8',
       },
       {
-        label: isVksPeriod ? 'VKS MAAŞ (GÜNLÜK)' : 'GÜNLÜK TOPLAM',
+        label: isVksPeriod ? 'ВКС (ЗА СУТКИ)' : 'ВСЕГО ЗА СУТКИ',
         value: fmtNum(isVksPeriod ? dAll.dailyVks : dAll.dailyTotalSent),
-        sub: isVksPeriod ? `VKS Arşiv: ${fmtNum(dAll.totalVks)}` : '3 Aylık VKS Dönemi Dışında',
+        sub: isVksPeriod ? `Архив ВКС: ${fmtNum(dAll.totalVks)}` : 'Вне квартального периода ВКС',
         bgHex: '#eef2ff',
         borderHex: '#c7d2fe',
         valueHex: '#3730a3',
@@ -1788,19 +1803,19 @@ export function buildReportEmailHtml(
     ]);
 
     const typeLabelMap: Record<string, string> = {
-      hiring: 'İşe Alım (Приём)',
-      dismissal: 'İşten Çıkış (Увольнение)',
-      registration: 'Registratsiya (Учёт)',
-      vks_salary: 'VKS Maaş (ВКС)',
+      hiring: 'Приём на работу',
+      dismissal: 'Увольнение',
+      registration: 'Миграционный учёт',
+      vks_salary: 'Выплата ЗП ВКС',
     };
 
     const dailyTableRows = [
-      `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>1. İşe Alım Bildirimi (Приём на работу)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #047857;"><strong>${fmtNum(dAll.dailyHiring)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalHiring)}</td></tr>`,
-      `<tr bgcolor="#f8fafc" style="background-color: #f8fafc;"><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>2. İşten Çıkış Bildirimi (Увольнение)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #be123c;"><strong>${fmtNum(dAll.dailyDismissal)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalDismissal)}</td></tr>`,
-      `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>3. Registratsiya / Göçmen Kayıt (Миграционный учёт)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(dAll.dailyRegistration)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalRegistration)}</td></tr>`,
+      `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>1. Приём на работу (Заключение ТД)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #047857;"><strong>${fmtNum(dAll.dailyHiring)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalHiring)}</td></tr>`,
+      `<tr bgcolor="#f8fafc" style="background-color: #f8fafc;"><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>2. Увольнение (Расторжение ТД)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #be123c;"><strong>${fmtNum(dAll.dailyDismissal)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalDismissal)}</td></tr>`,
+      `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>3. Миграционный учёт (Регистрация)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(dAll.dailyRegistration)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalRegistration)}</td></tr>`,
       ...(isVksPeriod
         ? [
-            `<tr bgcolor="#eef2ff" style="background-color: #eef2ff;"><td style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe;"><strong>4. VKS Çeyreklik Maaş Bildirimi (Зарплата ВКС)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe; color: #3730a3;"><strong>${fmtNum(dAll.dailyVks)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe;">${fmtNum(dAll.totalVks)}</td></tr>`,
+            `<tr bgcolor="#eef2ff" style="background-color: #eef2ff;"><td style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe;"><strong>4. Выплата зарплаты ВКС (Ежеквартальное)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe; color: #3730a3;"><strong>${fmtNum(dAll.dailyVks)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe;">${fmtNum(dAll.totalVks)}</td></tr>`,
           ]
         : []),
     ].join('');
@@ -1808,13 +1823,13 @@ export function buildReportEmailHtml(
     const recentHtml =
       dAll.recentRows.length > 0
         ? `
-      <h3 style="margin: 18px 0 8px; font-size: 14.5px; color: #0f172a;">📄 Son Gönderilen Bildirimler (${fmtNum(dAll.dailyTotalSent)} kayıt)</h3>
+      <h3 style="margin: 18px 0 8px; font-size: 14.5px; color: #0f172a;">📄 Последние отправленные уведомления (${fmtNum(dAll.dailyTotalSent)} записей)</h3>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 20px; font-size: 12px; border: 1px solid #cbd5e1;">
         <tr bgcolor="#f1f5f9" style="background-color: #f1f5f9;">
-          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Personel / ФИО</th>
-          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Tür</th>
-          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Başvuru No</th>
-          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Durum</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Сотрудник (ФИО)</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Вид уведомления</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">№ заявления</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Статус МВД</th>
         </tr>
         ${dAll.recentRows
           .map(
@@ -1832,36 +1847,36 @@ export function buildReportEmailHtml(
 
     const vksDetailSection = isVksPeriod
       ? `
-      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 2. VKS Çeyreklik МВД Durum &amp; PDF Arşiv Özeti (Aktif Saha VKS: ${fmtNum(vksPermit?.realActiveCount || 0)})</h3>
+      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 2. Квартальный статус ВКС и архив PDF (Активных ВКС на объектах: ${fmtNum(vksPermit?.realActiveCount || 0)})</h3>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 16px; font-size: 12.5px; border: 1px solid #cbd5e1;">
         <tr bgcolor="#f0fdf4" style="background-color: #f0fdf4;">
-          <td style="padding: 8px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>🟢 Услуга оказана (МВД Onaylandı)</strong></td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>🟢 Услуга оказана (Принято МВД)</strong></td>
           <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>${fmtNum(g.totalRendered)}</strong></td>
         </tr>
         <tr>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1e40af;"><strong>🔵 Заявление зарегистрировано (İncelemede)</strong></td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1e40af;"><strong>🔵 Заявление зарегистрировано (На рассмотрении)</strong></td>
           <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(g.totalRegistered)}</strong></td>
         </tr>
         <tr bgcolor="#fff1f2" style="background-color: #fff1f2;">
-          <td style="padding: 8px 12px; border-bottom: 1px solid #fecdd3; color: #9f1239;"><strong>🔴 Услуга отказана (МВД Red)</strong></td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #fecdd3; color: #9f1239;"><strong>🔴 Услуга отказана (Отказ МВД)</strong></td>
           <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #fecdd3; color: #be123c;"><strong>${fmtNum(g.totalRefused)}</strong></td>
         </tr>
         <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
-          <td style="padding: 8px 12px;"><strong>📄 Başvuru PDF / Statü A4 PDF / Hatalı</strong></td>
+          <td style="padding: 8px 12px;"><strong>📄 PDF заявлений / PDF статусов А4 / Ошибки</strong></td>
           <td align="right" style="padding: 8px 12px;"><strong>${fmtNum(g.totalPdf)} / ${fmtNum(g.totalStatusPdf)} / ${fmtNum(g.totalErrors)}</strong></td>
         </tr>
       </table>`
-      : `<p style="font-size: 11.5px; color: #64748b; margin: 0 0 12px;">ℹ️ VKS çeyreklik maaş bildirimleri 3 ayda bir (Ocak, Nisan, Temmuz, Ekim) yapıldığı için yalnızca VKS dönemlerinde veya VKS gönderimi olduğunda rapora dahil edilir.</p>`;
+      : `<p style="font-size: 11.5px; color: #64748b; margin: 0 0 12px;">ℹ️ Уведомления о выплате зарплаты ВКС подаются ежеквартально (январь, апрель, июль, октябрь) и включаются в отчёт в отчётный период.</p>`;
 
     const bodyHtml = `
       ${kpiHtml}
 
-      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 1. Bildirim Türüne Göre Günlük &amp; Arşiv Özeti</h3>
+      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 1. Сводка по видам уведомлений (суточная и архивная)</h3>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 18px; font-size: 12.5px; border: 1px solid #cbd5e1;">
         <tr bgcolor="#f1f5f9" style="background-color: #f1f5f9;">
-          <th align="left" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Bildirim Türü / Тип уведомления</th>
-          <th align="right" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Günlük Gönderilen</th>
-          <th align="right" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Toplam Arşiv</th>
+          <th align="left" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Вид уведомления</th>
+          <th align="right" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Отправлено за сутки</th>
+          <th align="right" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Всего в архиве</th>
         </tr>
         ${dailyTableRows}
       </table>
@@ -1873,13 +1888,15 @@ export function buildReportEmailHtml(
     return {
       subject,
       html: renderCorporateEmailShell({
-        accentHex: '#3b82f6',
-        headerBgHex: '#1e3a8a',
-        badgeText: 'PONDERA İK • GOSUSLUGI & МВД YASAL BİLDİRİM MERKEZİ',
-        title: '🔔 Gosuslugi (МВД) Günlük Bildirim Raporu',
-        subtitle: `Moskova Saati: ${msk.dateDisplay} ${msk.timeDisplay} • Günlük Gönderim: ${fmtNum(dAll.dailyTotalSent)} Kayıt`,
+        accentHex: '#ee3f58',
+        headerBgHex: '#0d4cd3',
+        badgeText: 'PONDERA HR • ЦЕНТР УВЕДОМЛЕНИЙ ГОСУСЛУГИ (МВД)',
+        title: 'Ежедневный отчёт по уведомлениям Госуслуги (МВД)',
+        subtitle: `Московское время: ${msk.dateDisplay} ${msk.timeDisplay} • Отправлено за сутки: ${fmtNum(dAll.dailyTotalSent)}`,
         bodyHtml,
-        ctaLabel: 'Gosuslugi Bildirim Panelini Aç →',
+        ctaLabel: 'Открыть панель уведомлений Госуслуги →',
+        titleLogoUrl: 'https://hr.pondera.network/gosuslugi-logo.png',
+        lang: 'ru',
       }),
     };
   }
