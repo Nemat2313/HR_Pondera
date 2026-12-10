@@ -172,12 +172,12 @@ const DEFAULT_REPORT_RULES: EmailReportRule[] = [
   },
   {
     id: 'vks_gosuslugi',
-    titleTr: '3. VKS (Yüksek Nitelikli Uzman) Gosuslugi & MVD Bildirim Raporu',
-    titleRu: '3. Отчет по уведомлениям ВКС (Госуслуги / МВД)',
+    titleTr: '3. Gosuslugi (MVD) Günlük Bildirim Raporu (Alım, Çıkış, Reg. & VKS)',
+    titleRu: '3. Ежедневный отчет Госуслуги (МВД) по 4 видам уведомлений',
     descriptionTr:
-      '15 dakikalık Gosuslugi VKS başvuru hareketleri, MVD bulunamadı uyarıları ve günlük yasal MVD / Gosuslugi bildirim özeti (Telegram ile eşzamanlı).',
+      'Günlük gönderilen İşe Alım, İşten Çıkış, Registratsiya ve (VKS dönemlerinde) VKS bildirim sayıları. Hiç bildirim gönderilmeyen günlerde otomatik mail gönderilmez.',
     descriptionRu:
-      'Контроль подачи уведомлений в МВД через Госуслуги по специалистам ВКС (синхронно с Telegram).',
+      'Ежедневная сводка поданных уведомлений МВД (Приём, Увольнение, Регистрация и ВКС в квартальный период). В дни без отправок письмо не отправляется.',
     enabled: true,
     frequency: 'daily',
     scheduleTime: '09:30',
@@ -1051,6 +1051,94 @@ function computeGosuslugiVksEmailSummary(db: any) {
   };
 }
 
+function computeGosuslugiDailyAllTypesSummary(db: any, mskDateIso: string) {
+  const mskStartMs = new Date(`${mskDateIso}T00:00:00+03:00`).getTime();
+  const yesterdayStartMs = mskStartMs - 24 * 60 * 60 * 1000;
+  const stats = {
+    dailyHiring: 0,
+    dailyDismissal: 0,
+    dailyRegistration: 0,
+    dailyVks: 0,
+    totalHiring: 0,
+    totalDismissal: 0,
+    totalRegistration: 0,
+    totalVks: 0,
+    recentRows: [] as Array<{
+      worker_name: string;
+      sicil_no: string;
+      notification_type: string;
+      application_no: string;
+      gosuslugi_status: string;
+      submitted_at: string;
+    }>,
+  };
+
+  try {
+    const rows = db
+      .prepare(
+        `SELECT sicil_no, worker_name, notification_type, application_no, gosuslugi_status, submitted_at, updated_at
+         FROM gosuslugi_submissions
+         ORDER BY COALESCE(NULLIF(submitted_at, ''), updated_at) DESC, id DESC`
+      )
+      .all() as any[];
+
+    for (const r of rows) {
+      const rawStatus = String(r.gosuslugi_status || '').trim();
+      const appNo = String(r.application_no || '').trim();
+      const isError = /^ошибк/i.test(rawStatus);
+      const isSent =
+        !isError &&
+        (Boolean(appNo) ||
+          /отправлен|зарегистрирован|оказан|исполнен|отказан|принят|промежуточн|обработк|PDF не скачан/i.test(
+            rawStatus
+          ));
+      if (!isSent) continue;
+
+      const tRaw = String(r.notification_type || '').toLowerCase().trim();
+      let bucket: 'hiring' | 'dismissal' | 'registration' | 'vks_salary' | null = null;
+      if (tRaw.includes('hire') || tRaw.includes('hiring') || tRaw.includes('priem') || tRaw.includes('прием') || tRaw.includes('приём')) {
+        bucket = 'hiring';
+        stats.totalHiring++;
+      } else if (tRaw.includes('dismiss') || tRaw.includes('uvol') || tRaw.includes('увольн')) {
+        bucket = 'dismissal';
+        stats.totalDismissal++;
+      } else if (tRaw.includes('reg') || tRaw.includes('migr') || tRaw.includes('регистр')) {
+        bucket = 'registration';
+        stats.totalRegistration++;
+      } else if (tRaw.includes('vks') || tRaw.includes('вкс')) {
+        bucket = 'vks_salary';
+        stats.totalVks++;
+      }
+      if (!bucket) continue;
+
+      const tsStr = String(r.submitted_at || r.updated_at || '').trim();
+      const tsMs = Date.parse(tsStr);
+      const isDaily = !Number.isNaN(tsMs) && tsMs >= yesterdayStartMs;
+      if (isDaily) {
+        if (bucket === 'hiring') stats.dailyHiring++;
+        else if (bucket === 'dismissal') stats.dailyDismissal++;
+        else if (bucket === 'registration') stats.dailyRegistration++;
+        else if (bucket === 'vks_salary') stats.dailyVks++;
+
+        if (stats.recentRows.length < 20) {
+          stats.recentRows.push({
+            worker_name: String(r.worker_name || r.sicil_no || '—'),
+            sicil_no: String(r.sicil_no || '—'),
+            notification_type: bucket,
+            application_no: appNo || '—',
+            gosuslugi_status: rawStatus || 'Отправлено',
+            submitted_at: tsStr,
+          });
+        }
+      }
+    }
+  } catch {}
+
+  const dailyTotalSent =
+    stats.dailyHiring + stats.dailyDismissal + stats.dailyRegistration + stats.dailyVks;
+  return { ...stats, dailyTotalSent };
+}
+
 /**
  * Outlook-Desktop, Gmail & Zoho Mail compatible corporate HTML shell.
  * Uses table-based layout and solid bgcolor attributes so headers and KPI cards
@@ -1653,101 +1741,133 @@ export function buildReportEmailHtml(
     };
   }
 
-  // --- REPORT 3: Gosuslugi VKS & MVD Status ---
+  // --- REPORT 3: Gosuslugi (4 Notification Types: Hiring, Dismissal, Registration & VKS) ---
   if (reportId === 'vks_gosuslugi') {
     const g = computeGosuslugiVksEmailSummary(db);
+    const dAll = computeGosuslugiDailyAllTypesSummary(db, msk.dateIso);
     const vksPermit = (recon.byPermitStatus || []).find((p: any) => p.key === 'VKS');
-    const subject = `🔔 [Pondera VKS / Gosuslugi] МВД Başvuru & Dekont Durum Raporu (${msk.dateDisplay} — ${fmtNum(g.totalSent)} Gönderim)`;
+    const mskMonth = Number(msk.dateIso.slice(5, 7));
+    const isVksPeriod =
+      isVks15MinNotificationEnabled(db) || [1, 4, 7, 10].includes(mskMonth) || dAll.dailyVks > 0;
+
+    const subject = `🔔 [Pondera Gosuslugi / МВД] Günlük Bildirim Raporu (${msk.dateDisplay} | Alım: ${dAll.dailyHiring}, Çıkış: ${dAll.dailyDismissal}, Reg: ${dAll.dailyRegistration}${isVksPeriod ? `, VKS: ${dAll.dailyVks}` : ''})`;
 
     const kpiHtml = renderKpiGrid4([
       {
-        label: 'BAŞARILI GÖNDERİM',
-        value: fmtNum(g.totalSent),
-        sub: `Toplam Kayıt: ${fmtNum(g.totalRecords)}`,
-        bgHex: '#eff6ff',
-        borderHex: '#bfdbfe',
-        valueHex: '#1e3a8a',
-      },
-      {
-        label: 'УСЛУГА ОКАЗАНА',
-        value: fmtNum(g.totalRendered),
-        sub: 'МВД Tamamlanan',
+        label: 'İŞE ALIM (GÜNLÜK)',
+        value: fmtNum(dAll.dailyHiring),
+        sub: `Arşiv Toplam: ${fmtNum(dAll.totalHiring)}`,
         bgHex: '#ecfdf5',
         borderHex: '#a7f3d0',
         valueHex: '#047857',
       },
       {
-        label: 'ЗАРЕГИСТРИРОВАНО',
-        value: fmtNum(g.totalRegistered),
-        sub: `Bekleyen: ${fmtNum(g.totalPending)}`,
+        label: 'İŞTEN ÇIKIŞ (GÜNLÜK)',
+        value: fmtNum(dAll.dailyDismissal),
+        sub: `Arşiv Toplam: ${fmtNum(dAll.totalDismissal)}`,
+        bgHex: '#fff1f2',
+        borderHex: '#fecdd3',
+        valueHex: '#be123c',
+      },
+      {
+        label: 'REGİSTRATSİYA (GÜNLÜK)',
+        value: fmtNum(dAll.dailyRegistration),
+        sub: `Arşiv Toplam: ${fmtNum(dAll.totalRegistration)}`,
+        bgHex: '#eff6ff',
+        borderHex: '#bfdbfe',
+        valueHex: '#1d4ed8',
+      },
+      {
+        label: isVksPeriod ? 'VKS MAAŞ (GÜNLÜK)' : 'GÜNLÜK TOPLAM',
+        value: fmtNum(isVksPeriod ? dAll.dailyVks : dAll.dailyTotalSent),
+        sub: isVksPeriod ? `VKS Arşiv: ${fmtNum(dAll.totalVks)}` : '3 Aylık VKS Dönemi Dışında',
         bgHex: '#eef2ff',
         borderHex: '#c7d2fe',
         valueHex: '#3730a3',
       },
-      {
-        label: 'ARŞİV PDF DEKONT',
-        value: `${fmtNum(g.totalPdf)} / ${fmtNum(g.totalStatusPdf)}`,
-        sub: 'Başvuru / Statü A4 PDF',
-        bgHex: '#f8fafc',
-        borderHex: '#cbd5e1',
-        valueHex: '#0f172a',
-      },
     ]);
+
+    const typeLabelMap: Record<string, string> = {
+      hiring: 'İşe Alım (Приём)',
+      dismissal: 'İşten Çıkış (Увольнение)',
+      registration: 'Registratsiya (Учёт)',
+      vks_salary: 'VKS Maaş (ВКС)',
+    };
+
+    const dailyTableRows = [
+      `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>1. İşe Alım Bildirimi (Приём на работу)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #047857;"><strong>${fmtNum(dAll.dailyHiring)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalHiring)}</td></tr>`,
+      `<tr bgcolor="#f8fafc" style="background-color: #f8fafc;"><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>2. İşten Çıkış Bildirimi (Увольнение)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #be123c;"><strong>${fmtNum(dAll.dailyDismissal)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalDismissal)}</td></tr>`,
+      `<tr><td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>3. Registratsiya / Göçmen Kayıt (Миграционный учёт)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(dAll.dailyRegistration)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(dAll.totalRegistration)}</td></tr>`,
+      ...(isVksPeriod
+        ? [
+            `<tr bgcolor="#eef2ff" style="background-color: #eef2ff;"><td style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe;"><strong>4. VKS Çeyreklik Maaş Bildirimi (Зарплата ВКС)</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe; color: #3730a3;"><strong>${fmtNum(dAll.dailyVks)}</strong></td><td align="right" style="padding: 8px 12px; border-bottom: 1px solid #c7d2fe;">${fmtNum(dAll.totalVks)}</td></tr>`,
+          ]
+        : []),
+    ].join('');
+
+    const recentHtml =
+      dAll.recentRows.length > 0
+        ? `
+      <h3 style="margin: 18px 0 8px; font-size: 14.5px; color: #0f172a;">📄 Son Gönderilen Bildirimler (${fmtNum(dAll.dailyTotalSent)} kayıt)</h3>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 20px; font-size: 12px; border: 1px solid #cbd5e1;">
+        <tr bgcolor="#f1f5f9" style="background-color: #f1f5f9;">
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Personel / ФИО</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Tür</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Başvuru No</th>
+          <th align="left" style="padding: 7px 10px; border-bottom: 1px solid #cbd5e1;">Durum</th>
+        </tr>
+        ${dAll.recentRows
+          .map(
+            (rr, idx) => `
+          <tr bgcolor="${idx % 2 === 0 ? '#ffffff' : '#f8fafc'}" style="background-color: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+            <td style="padding: 6px 10px; border-bottom: 1px solid #e2e8f0;">${rr.worker_name}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px solid #e2e8f0;">${typeLabelMap[rr.notification_type] || rr.notification_type}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px solid #e2e8f0;">${rr.application_no}</td>
+            <td style="padding: 6px 10px; border-bottom: 1px solid #e2e8f0;">${rr.gosuslugi_status}</td>
+          </tr>`
+          )
+          .join('')}
+      </table>`
+        : '';
+
+    const vksDetailSection = isVksPeriod
+      ? `
+      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 2. VKS Çeyreklik МВД Durum &amp; PDF Arşiv Özeti (Aktif Saha VKS: ${fmtNum(vksPermit?.realActiveCount || 0)})</h3>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 16px; font-size: 12.5px; border: 1px solid #cbd5e1;">
+        <tr bgcolor="#f0fdf4" style="background-color: #f0fdf4;">
+          <td style="padding: 8px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>🟢 Услуга оказана (МВД Onaylandı)</strong></td>
+          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>${fmtNum(g.totalRendered)}</strong></td>
+        </tr>
+        <tr>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1e40af;"><strong>🔵 Заявление зарегистрировано (İncelemede)</strong></td>
+          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(g.totalRegistered)}</strong></td>
+        </tr>
+        <tr bgcolor="#fff1f2" style="background-color: #fff1f2;">
+          <td style="padding: 8px 12px; border-bottom: 1px solid #fecdd3; color: #9f1239;"><strong>🔴 Услуга отказана (МВД Red)</strong></td>
+          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #fecdd3; color: #be123c;"><strong>${fmtNum(g.totalRefused)}</strong></td>
+        </tr>
+        <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
+          <td style="padding: 8px 12px;"><strong>📄 Başvuru PDF / Statü A4 PDF / Hatalı</strong></td>
+          <td align="right" style="padding: 8px 12px;"><strong>${fmtNum(g.totalPdf)} / ${fmtNum(g.totalStatusPdf)} / ${fmtNum(g.totalErrors)}</strong></td>
+        </tr>
+      </table>`
+      : `<p style="font-size: 11.5px; color: #64748b; margin: 0 0 12px;">ℹ️ VKS çeyreklik maaş bildirimleri 3 ayda bir (Ocak, Nisan, Temmuz, Ekim) yapıldığı için yalnızca VKS dönemlerinde veya VKS gönderimi olduğunda rapora dahil edilir.</p>`;
 
     const bodyHtml = `
       ${kpiHtml}
 
-      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 1. Gosuslugi / МВД Başvuru Durumları (JSON Statü)</h3>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 20px; font-size: 12.5px; border: 1px solid #cbd5e1;">
-        <tr bgcolor="#f0fdf4" style="background-color: #f0fdf4;">
-          <td style="padding: 9px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>🟢 Услуга оказана (МВД Onaylandı / Tamamlanan)</strong></td>
-          <td align="right" style="padding: 9px 12px; border-bottom: 1px solid #bbf7d0; color: #14532d;"><strong>${fmtNum(g.totalRendered)}</strong></td>
+      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">🏛 1. Bildirim Türüne Göre Günlük &amp; Arşiv Özeti</h3>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 18px; font-size: 12.5px; border: 1px solid #cbd5e1;">
+        <tr bgcolor="#f1f5f9" style="background-color: #f1f5f9;">
+          <th align="left" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Bildirim Türü / Тип уведомления</th>
+          <th align="right" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Günlük Gönderilen</th>
+          <th align="right" style="padding: 8px 12px; border-bottom: 1px solid #cbd5e1;">Toplam Arşiv</th>
         </tr>
-        <tr>
-          <td style="padding: 9px 12px; border-bottom: 1px solid #e2e8f0; color: #1e40af;"><strong>🔵 Заявление зарегистрировано (МВД Kayıtlı / İncelemede)</strong></td>
-          <td align="right" style="padding: 9px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(g.totalRegistered)}</strong></td>
-        </tr>
-        <tr bgcolor="#fff1f2" style="background-color: #fff1f2;">
-          <td style="padding: 9px 12px; border-bottom: 1px solid #fecdd3; color: #9f1239;"><strong>🔴 Услуга отказана (МВД Red)</strong></td>
-          <td align="right" style="padding: 9px 12px; border-bottom: 1px solid #fecdd3; color: #be123c;"><strong>${fmtNum(g.totalRefused)}</strong></td>
-        </tr>
-        <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
-          <td style="padding: 9px 12px;"><strong>📤 Отправлено (Bekleyen — Kuyrukta / МВД Yanıtı Bekleniyor)</strong></td>
-          <td align="right" style="padding: 9px 12px;"><strong>${fmtNum(g.totalPending)}</strong></td>
-        </tr>
+        ${dailyTableRows}
       </table>
 
-      <h3 style="margin: 0 0 8px; font-size: 14.5px; color: #0f172a;">📊 2. Ortak Sunucu Genel Toplam &amp; PDF Arşiv Durumu (Tüm Bilgisayarlar)</h3>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; font-size: 12.5px; border: 1px solid #cbd5e1;">
-        <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>✅ Toplam Başarılı Gönderim</strong></td>
-          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;"><strong>${fmtNum(g.totalSent)}</strong></td>
-        </tr>
-        <tr>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; padding-left: 24px;">├ 📄 Başvuru (Заявка) PDF İndirilen</td>
-          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #047857;"><strong>${fmtNum(g.totalPdf)}</strong></td>
-        </tr>
-        <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; padding-left: 24px;">├ ⚡ Başvuru PDF Bekleyen (Hızlı Gönderim)</td>
-          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(g.totalNoPdf)}</td>
-        </tr>
-        <tr>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; padding-left: 24px;">├ 📸 Statü PDF (A4) İndirilen</td>
-          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #1d4ed8;"><strong>${fmtNum(g.totalStatusPdf)}</strong></td>
-        </tr>
-        <tr bgcolor="#f8fafc" style="background-color: #f8fafc;">
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; padding-left: 24px;">└ ⏳ Statü PDF Bekleyen</td>
-          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0;">${fmtNum(g.totalNoStatusPdf)}</td>
-        </tr>
-        <tr>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #b45309;"><strong>⚠️ Toplam Hatalı Kayıt (Ошибка)</strong></td>
-          <td align="right" style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; color: #b45309;"><strong>${fmtNum(g.totalErrors)}</strong></td>
-        </tr>
-        <tr bgcolor="#e2e8f0" style="background-color: #e2e8f0;">
-          <td style="padding: 9px 12px; border-top: 2px solid #94a3b8;"><strong>📌 Genel Toplam İşlenen Kayıt (Aktif Saha VKS: ${fmtNum(vksPermit?.realActiveCount || 0)})</strong></td>
-          <td align="right" style="padding: 9px 12px; border-top: 2px solid #94a3b8;"><strong>${fmtNum(g.totalRecords)}</strong></td>
-        </tr>
-      </table>
+      ${recentHtml}
+      ${vksDetailSection}
     `;
 
     return {
@@ -1755,11 +1875,11 @@ export function buildReportEmailHtml(
       html: renderCorporateEmailShell({
         accentHex: '#3b82f6',
         headerBgHex: '#1e3a8a',
-        badgeText: 'PONDERA İK • GOSUSLUGI ВКС & МВД YASAL BİLDİRİM MERKEZİ',
-        title: '🔔 Gosuslugi VKS Bildirim & МВД Durum Raporu',
-        subtitle: `Moskova Saati: ${msk.dateDisplay} ${msk.timeDisplay} • Ortak Sunucu (Tüm Bilgisayarlar)`,
+        badgeText: 'PONDERA İK • GOSUSLUGI & МВД YASAL BİLDİRİM MERKEZİ',
+        title: '🔔 Gosuslugi (МВД) Günlük Bildirim Raporu',
+        subtitle: `Moskova Saati: ${msk.dateDisplay} ${msk.timeDisplay} • Günlük Gönderim: ${fmtNum(dAll.dailyTotalSent)} Kayıt`,
         bodyHtml,
-        ctaLabel: 'Gosuslugi VKS Bildirim Panelini Aç →',
+        ctaLabel: 'Gosuslugi Bildirim Panelini Aç →',
       }),
     };
   }
@@ -2240,7 +2360,14 @@ export async function runScheduledEmailReports(force = false): Promise<{
   for (const rule of rules) {
     if (!rule.enabled) continue;
     if (!force && rule.frequency === 'on_upload') continue;
-    if (!force && rule.id === 'vks_gosuslugi' && !vksReportingActive) continue;
+
+    if (!force && rule.id === 'vks_gosuslugi') {
+      const dailySummary = computeGosuslugiDailyAllTypesSummary(db, msk.dateIso);
+      if (dailySummary.dailyTotalSent === 0) {
+        // Zero-activity skip rule: never send Gosuslugi daily email on days with 0 sent notifications
+        continue;
+      }
+    }
 
     if (!force) {
       if (rule.frequency === 'weekdays' && (msk.weekday === 0 || msk.weekday === 6)) {
