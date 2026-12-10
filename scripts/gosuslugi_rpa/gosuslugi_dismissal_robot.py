@@ -446,23 +446,63 @@ class GosuslugiDismissalBot:
             pass
 
         try:
-            mvd_warning = self.page.locator(
-                "h1:has-text('Данные не найдены в базе МВД'):visible, "
-                "h2:has-text('Данные не найдены в базе МВД'):visible, "
-                "h3:has-text('Данные не найдены в базе МВД'):visible, "
-                "div:has-text('Данные не найдены в базе МВД'):visible, "
-                "p:has-text('МВД может отказать'):visible, "
-                "span:has-text('Данные не найдены в базе МВД'):visible"
-            )
-            if mvd_warning.count() > 0 and mvd_warning.first.is_visible():
-                logger.warning("Detected MVD warning modal ('Данные не найдены в базе МВД'). Continuing anyway...")
+            has_mvd_warning = False
+            try:
+                has_mvd_warning = bool(
+                    self.page.evaluate(
+                        """() => {
+                            const txt = ((document.body && document.body.innerText) || '').toLowerCase();
+                            return txt.includes('данные не найдены в базе мвд') || txt.includes('мвд может отказать');
+                        }"""
+                    )
+                )
+            except Exception:
+                pass
+
+            if not has_mvd_warning:
+                mvd_warning = self.page.locator(
+                    "h1:has-text('Данные не найдены в базе МВД'):visible, "
+                    "h2:has-text('Данные не найдены в базе МВД'):visible, "
+                    "h3:has-text('Данные не найдены в базе МВД'):visible, "
+                    "div:has-text('Данные не найдены в базе МВД'):visible, "
+                    "p:has-text('МВД может отказать'):visible, "
+                    "span:has-text('Данные не найдены в базе МВД'):visible"
+                )
+                has_mvd_warning = mvd_warning.count() > 0 and mvd_warning.first.is_visible()
+
+            if has_mvd_warning:
+                logger.warning("Detected MVD warning screen ('Данные не найдены в базе МВД'). Clicking 'Продолжить'...")
+                clicked_mvd = False
                 cont_btn = self.page.locator(
                     "button:has-text('Продолжить'):visible, button:has-text('Все равно продолжить'):visible, button:has-text('Продолжить без проверки'):visible"
-                ).first
-                if cont_btn.count() > 0 and cont_btn.is_visible():
-                    cont_btn.click()
-                    self.page.wait_for_timeout(1500)
-                    handled = True
+                ).last
+                try:
+                    if cont_btn.count() > 0 and cont_btn.is_visible():
+                        cont_btn.scroll_into_view_if_needed(timeout=1500)
+                        cont_btn.click(timeout=3000)
+                        clicked_mvd = True
+                except Exception:
+                    pass
+                if not clicked_mvd:
+                    self._click_continue_js_and_mouse()
+                # Wait up to 4s until 'Данные не найдены в базе МВД' actually disappears
+                for _w in range(16):
+                    self.page.wait_for_timeout(250)
+                    still_mvd = False
+                    try:
+                        still_mvd = bool(
+                            self.page.evaluate(
+                                """() => ((document.body && document.body.innerText) || '').toLowerCase().includes('данные не найдены в базе мвд')"""
+                            )
+                        )
+                    except Exception:
+                        pass
+                    if not still_mvd:
+                        break
+                    if _w == 6:
+                        # Retry JS + mouse click if first click didn't navigate
+                        self._click_continue_js_and_mouse()
+                handled = True
         except Exception:
             pass
 
@@ -716,7 +756,11 @@ class GosuslugiDismissalBot:
                     except Exception:
                         pass
                     if not loader_active:
-                        self.page.wait_for_timeout(250)
+                        # Wait briefly and check if an MVD interstitial ('Данные не найдены в базе МВД') appeared right after the loader!
+                        self.page.wait_for_timeout(350)
+                        if self.check_and_handle_error_modal():
+                            self.page.wait_for_timeout(500)
+                            self.check_and_handle_error_modal()
                         return True
                 else:
                     # If we're still on the current step and a new validation error popped up, break immediately to repair!
@@ -2697,10 +2741,10 @@ class GosuslugiDismissalBot:
             logger.debug(f"Storage API PDF download note for № {clean_no}: {e}")
         return False
 
-    def _find_recent_order_no_from_lk_feed(self, worker_label: str) -> str:
+    def _find_recent_order_info_from_lk_feed(self, worker_label: str) -> Dict[str, str]:
         """
-        CORS-free lookup of the newly submitted 10-digit Gosuslugi order number via /api/lk/v1/feeds/
-        using Playwright's context.request (works directly from www.gosuslugi.ru without cross-origin errors!).
+        CORS-free lookup of the newly submitted 10-digit Gosuslugi order number AND internal LK feed_id
+        via /api/lk/v1/feeds/ using Playwright's context.request.
         """
         tokens = [
             t.lower().replace("ё", "е")
@@ -2708,9 +2752,9 @@ class GosuslugiDismissalBot:
             if len(t) >= 3 and t.lower() not in ("нет", "none", "null")
         ]
 
-        def _match_items(items: Any) -> str:
+        def _match_items(items: Any) -> Dict[str, str]:
             if not isinstance(items, list):
-                return ""
+                return {}
             for it in items:
                 if not isinstance(it, dict):
                     continue
@@ -2718,7 +2762,6 @@ class GosuslugiDismissalBot:
                 if "трудовой деятельности" not in txt:
                     continue
                 if tokens:
-                    # Prefer matching surname (first token) + at least 1 more token if 2+ tokens exist
                     if len(tokens) >= 2:
                         hit = (tokens[0] in txt and tokens[1] in txt) or all(t in txt for t in tokens[:2])
                     else:
@@ -2729,15 +2772,19 @@ class GosuslugiDismissalBot:
                 raw_id = str(it.get("extId") or data_obj.get("orderId") or it.get("orderId") or it.get("number") or "")
                 m = re.search(r"([789]\d{9}|\d{7,14})", raw_id)
                 if m:
-                    return m.group(1)
-            return ""
+                    feed_id = str(it.get("id") or data_obj.get("id") or "").strip()
+                    return {
+                        "gos_num": m.group(1),
+                        "feed_id": feed_id,
+                        "raw_text": txt,
+                    }
+            return {}
 
         query_qs = (
             "?unread=false&isArchive=false&isHide="
             "&types=ORDER,EQUEUE,APPEAL,CLAIM,SIGN,KND_APPEAL,LICENSING,LICENSING_APPEAL"
             "&pageSize=20&status=&startDate="
         )
-        # Tier 0: CORS-free Playwright context.request (200ms from ANY Gosuslugi page!)
         try:
             for base_url in (
                 f"https://lk.gosuslugi.ru/api/lk/v1/feeds/{query_qs}",
@@ -2752,12 +2799,11 @@ class GosuslugiDismissalBot:
                     j = resp.json()
                     items = j.get("items") or (j.get("data") or {}).get("items") or j.get("feed") or []
                     found = _match_items(items)
-                    if found:
+                    if found.get("gos_num"):
                         return found
         except Exception as e:
             logger.debug(f"Playwright context.request LK feed note: {e}")
 
-        # Tier 1: Same-origin JS fetch fallback (works on both www.gosuslugi.ru and lk.gosuslugi.ru)
         try:
             res = self.page.evaluate(
                 r"""async ({ nameTokens, qs }) => {
@@ -2780,17 +2826,121 @@ class GosuslugiDismissalBot:
                                 }
                                 const rawId = String(it?.extId || it?.data?.orderId || it?.orderId || it?.number || '');
                                 const m = rawId.match(/([789]\d{9}|\d{7,14})/);
-                                if (m) return m[1];
+                                if (m) {
+                                    return {
+                                        gos_num: m[1],
+                                        feed_id: String(it?.id || it?.data?.id || ''),
+                                        raw_text: txt,
+                                    };
+                                }
                             }
                         } catch (e) {}
                     }
-                    return '';
+                    return {};
                 }""",
                 {"nameTokens": tokens, "qs": query_qs},
             )
-            return str(res or "").strip()
+            return res if isinstance(res, dict) else {}
         except Exception:
-            return ""
+            return {}
+
+    def _find_recent_order_no_from_lk_feed(self, worker_label: str) -> str:
+        info = self._find_recent_order_info_from_lk_feed(worker_label)
+        return str(info.get("gos_num") or "").strip()
+
+    def _check_instant_okazana_and_capture_a4(
+        self, gos_num: str, feed_id: str, target_status_pdf_path: str
+    ) -> tuple:
+        """
+        Inspects the full order timeline (not just the LK list summary!) right after submission.
+        Some Gosuslugi notifications become 'Услуга оказана' ('Уведомление принято.') within seconds,
+        even while /orders list still displays 'Заявление зарегистрировано'.
+        When detected, opens lk.gosuslugi.ru/order/<feed_id> and saves the A4 Status PDF immediately!
+        Returns (status_str, status_detail, saved_a4_filename).
+        """
+        status_str = "Заявление зарегистрировано"
+        status_detail = ""
+        saved_a4 = ""
+        is_okazana = False
+
+        # 1) Fast API timeline check (checks full JSON including nested statuses/history)
+        candidate_urls = []
+        if feed_id:
+            candidate_urls.append(f"https://lk.gosuslugi.ru/api/lk/v1/feeds/{feed_id}")
+            candidate_urls.append(f"https://www.gosuslugi.ru/api/lk/v1/feeds/{feed_id}")
+        if gos_num:
+            candidate_urls.append(f"https://lk.gosuslugi.ru/api/lk/v1/orders/{gos_num}")
+            candidate_urls.append(f"https://www.gosuslugi.ru/api/lk/v1/orders/{gos_num}")
+
+        for api_url in candidate_urls:
+            try:
+                resp = self.page.context.request.get(
+                    api_url,
+                    headers={"Accept": "application/json, text/plain, */*", "Referer": "https://lk.gosuslugi.ru/orders"},
+                    timeout=6000,
+                )
+                if resp.ok:
+                    body_low = (resp.text() or "").lower()
+                    if "услуга оказана" in body_low or "уведомление принято" in body_low:
+                        is_okazana = True
+                        break
+            except Exception:
+                pass
+
+        # 2) Open the order detail page (if feed_id is available) to verify live DOM timeline & capture A4 PDF if 'Услуга оказана'
+        order_url = f"https://lk.gosuslugi.ru/order/{feed_id}" if feed_id else ""
+        if order_url:
+            try:
+                self.page.goto(order_url, wait_until="domcontentloaded", timeout=20000)
+                self.page.wait_for_timeout(1800)
+                page_txt_low = (self.page.locator("body").inner_text(timeout=3000) or "").lower()
+                if "услуга оказана" in page_txt_low or "уведомление принято" in page_txt_low:
+                    is_okazana = True
+
+                if is_okazana and target_status_pdf_path:
+                    status_str = "Услуга оказана"
+                    status_detail = "Уведомление принято."
+                    try:
+                        # Capture crisp A4 PDF of the order status page via Chromium CDP Page.printToPDF
+                        cdp = self.page.context.new_cdp_session(self.page)
+                        pdf_res = cdp.send(
+                            "Page.printToPDF",
+                            {
+                                "printBackground": True,
+                                "preferCSSPageSize": False,
+                                "paperWidth": 8.27,
+                                "paperHeight": 11.69,
+                                "marginTop": 0.35,
+                                "marginBottom": 0.35,
+                                "marginLeft": 0.35,
+                                "marginRight": 0.35,
+                                "scale": 0.85,
+                            },
+                        )
+                        try:
+                            cdp.detach()
+                        except Exception:
+                            pass
+                        b64_data = pdf_res.get("data") if isinstance(pdf_res, dict) else ""
+                        if b64_data:
+                            import base64
+                            raw_a4 = base64.b64decode(b64_data)
+                            if len(raw_a4) > 1000 and raw_a4[:4] == b"%PDF":
+                                with open(target_status_pdf_path, "wb") as f_a4:
+                                    f_a4.write(raw_a4)
+                                saved_a4 = os.path.basename(target_status_pdf_path)
+                                logger.info(
+                                    f"Step 14: Instant 'Услуга оказана' detected on order page! Saved A4 Status PDF -> {saved_a4}"
+                                )
+                    except Exception as e_a4:
+                        logger.debug(f"Step 14 A4 capture note: {e_a4}")
+            except Exception as e_ord:
+                logger.debug(f"Step 14 order page inspect note: {e_ord}")
+        elif is_okazana:
+            status_str = "Услуга оказана"
+            status_detail = "Уведомление принято."
+
+        return status_str, status_detail, saved_a4
 
     def _post_submission_to_pondera_if_enabled(self, entry: Dict[str, Any]):
         if self.cfg.get("SKIP_CENTRAL_SYNC"):
@@ -2901,32 +3051,40 @@ class GosuslugiDismissalBot:
             worker_label = f"{last_n} {first_n}".strip() if last_n.lower() not in ["нет", "", ".", "-"] else first_n
             worker_label = re.sub(r'[\\/*?:"<>|]', "_", worker_label)
 
-            # Fast capture (~1-4.5s max) of the REAL 7-14 digit Gosuslugi application_no via URL, DOM, or CORS-free LK feed API!
+            # Fast capture (~1-4.5s max) of the REAL 7-14 digit Gosuslugi application_no + internal feed_id
             gos_num = ""
+            feed_id = ""
             for _poll in range(5):
                 if _poll > 0:
                     self.page.wait_for_timeout(900)
                 else:
                     self.page.wait_for_timeout(500)
                 try:
-                    m_url = re.search(r"/order/(\d{7,14})", self.page.url or "")
+                    m_url = re.search(r"/order/(\d{7,16})", self.page.url or "")
                     if m_url:
-                        gos_num = m_url.group(1)
-                        break
+                        url_id = m_url.group(1)
+                        if len(url_id) >= 15:
+                            feed_id = url_id
+                        else:
+                            gos_num = url_id
                 except Exception:
                     pass
-                try:
-                    body_text = self.page.locator("body").inner_text(timeout=1500)
-                    m_body = re.search(r"(?:№|номер(?:ом)?\s*заявлени[яе]?)\s*[:#№]?\s*(\d{7,14})", body_text, re.IGNORECASE)
-                    if m_body:
-                        gos_num = m_body.group(1)
-                        break
-                except Exception:
-                    pass
-                feed_no = self._find_recent_order_no_from_lk_feed(worker_label)
-                if feed_no and len(re.sub(r"\D", "", feed_no)) >= 7:
-                    gos_num = re.sub(r"\D", "", feed_no)
-                    logger.info(f"Step 14: Found real Gosuslugi № {gos_num} via LK feeds API for {worker_label}.")
+                if not gos_num:
+                    try:
+                        body_text = self.page.locator("body").inner_text(timeout=1500)
+                        m_body = re.search(r"(?:№|номер(?:ом)?\s*заявлени[яе]?)\s*[:#№]?\s*(\d{7,14})", body_text, re.IGNORECASE)
+                        if m_body:
+                            gos_num = m_body.group(1)
+                    except Exception:
+                        pass
+                feed_info = self._find_recent_order_info_from_lk_feed(worker_label)
+                if feed_info.get("gos_num"):
+                    gos_num = re.sub(r"\D", "", str(feed_info["gos_num"]))
+                    if feed_info.get("feed_id"):
+                        feed_id = str(feed_info["feed_id"]).strip()
+                    logger.info(f"Step 14: Found real Gosuslugi № {gos_num} (feed_id={feed_id or '-'}) via LK feeds API for {worker_label}.")
+                    break
+                if gos_num:
                     break
 
             is_hiring = self.notification_type == "hiring"
@@ -2938,13 +3096,19 @@ class GosuslugiDismissalBot:
             target_pdf_name = ""
             target_pdf_path = ""
             actual_pdf_name = ""
+            detected_status = "Заявление зарегистрировано"
+            detected_detail = ""
+            actual_status_pdf_name = ""
 
             if gos_num:
                 if sicil and sicil != gos_num:
                     target_pdf_name = f"{sicil}_{gos_num}_{worker_label}_{type_suffix}.pdf"
+                    target_status_pdf_name = f"{sicil}_{gos_num}_{worker_label}_{type_suffix}_Status_A4.pdf"
                 else:
                     target_pdf_name = f"{gos_num}_{worker_label}_{type_suffix}.pdf"
+                    target_status_pdf_name = f"{gos_num}_{worker_label}_{type_suffix}_Status_A4.pdf"
                 target_pdf_path = os.path.join(downloads_dir, target_pdf_name)
+                target_status_pdf_path = os.path.join(downloads_dir, target_status_pdf_name)
 
                 # Tier 1: Fast CORS-free Storage API download (2 attempts: immediate + after 1.5s if PDF is still generating)
                 for _pdf_try in range(2):
@@ -2961,6 +3125,12 @@ class GosuslugiDismissalBot:
                         shutil.copy2(req_preview, target_pdf_path)
                         actual_pdf_name = target_pdf_name
                         logger.info(f"Copied req_preview.pdf -> {target_pdf_path}")
+
+                # Check full order timeline right away — if Gosuslugi already marked 'Услуга оказана',
+                # capture the A4 Status PDF immediately!
+                detected_status, detected_detail, actual_status_pdf_name = self._check_instant_okazana_and_capture_a4(
+                    gos_num, feed_id, target_status_pdf_path
+                )
             else:
                 logger.warning(f"Step 14: Could not capture 7-14 digit Gosuslugi № immediately for {worker_label} — status checker will auto-discover it.")
 
@@ -2972,9 +3142,10 @@ class GosuslugiDismissalBot:
                 "notification_type": self.notification_type,
                 "period_code": period_val,
                 "application_no": gos_num,
-                "gosuslugi_status": "Заявление зарегистрировано",
-                "status_detail": "",
+                "gosuslugi_status": detected_status,
+                "status_detail": detected_detail,
                 "pdf_filename": actual_pdf_name,
+                "status_pdf_filename": actual_status_pdf_name,
                 "submitted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
             logger.info(f"APPLICATION_REGISTERED: {json.dumps(entry, ensure_ascii=False)}")

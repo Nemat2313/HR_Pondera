@@ -417,7 +417,7 @@ def classify_gosuslugi_status_text(raw_title: str, raw_status_code: str = "") ->
     tl = t.lower()
     sc = (raw_status_code or "").strip().lower()
 
-    if "услуга оказана" in tl or sc == "executed" or "исполнено" in tl:
+    if "услуга оказана" in tl or "уведомление принято" in tl or sc == "executed" or "исполнено" in tl:
         return "Услуга оказана"
     if "ошибка отправки" in tl:
         return "Ошибка отправки заявления в ведомство"
