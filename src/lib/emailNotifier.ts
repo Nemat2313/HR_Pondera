@@ -306,10 +306,21 @@ export function saveSmtpConfig(config: Partial<SmtpConfig>, dbInstance?: any): S
   return merged;
 }
 
+function extractCleanEmail(raw: string): string {
+  const s = String(raw || '').trim();
+  const match = s.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  return match ? match[0].toLowerCase() : '';
+}
+
 function sanitizeRecipientList(list: string[], fallbackEmail?: string): string[] {
-  const cleaned = (Array.isArray(list) ? list : [])
-    .map((e) => String(e || '').trim().toLowerCase())
-    .filter((e) => e.includes('@') && !LEGACY_PLACEHOLDER_EMAILS.has(e));
+  const cleaned: string[] = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    const matches = String(item || '').match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+    for (const m of matches) {
+      const em = m.toLowerCase();
+      if (!LEGACY_PLACEHOLDER_EMAILS.has(em)) cleaned.push(em);
+    }
+  }
   const unique = Array.from(new Set(cleaned));
   if (unique.length === 0 && fallbackEmail) {
     return [fallbackEmail.toLowerCase()];
@@ -409,16 +420,18 @@ function attemptSmtpSendSingleHost(
   subject: string,
   htmlBody: string
 ): Promise<{ ok: boolean; detail: string; code?: number }> {
-  const recipients = Array.from(new Set([...to, ...cc].map((e) => e.trim()).filter(Boolean)));
+  const cleanTo = sanitizeRecipientList(to);
+  const cleanCc = sanitizeRecipientList(cc);
+  const recipients = Array.from(new Set([...cleanTo, ...cleanCc]));
   if (recipients.length === 0) {
     return Promise.resolve({ ok: false, detail: 'Alıcı (To / CC) adresi tanımlanmamış.' });
   }
 
-  const senderEmail = (
+  const senderEmail = extractCleanEmail(
     host.toLowerCase().includes('zoho')
       ? config.user
       : config.fromEmail || config.user
-  ).trim();
+  ) || (config.user || '').trim();
 
   return new Promise((resolve) => {
     const timeoutMs = 15000;
@@ -525,8 +538,8 @@ function attemptSmtpSendSingleHost(
           const msgId = `<${Date.now()}.${Math.random().toString(36).slice(2, 9)}@pondera.ru>`;
           const headers = [
             `From: ${encodedFromName} <${senderEmail}>`,
-            `To: ${to.join(', ')}`,
-            ...(cc.length > 0 ? [`Cc: ${cc.join(', ')}`] : []),
+            `To: ${cleanTo.join(', ')}`,
+            ...(cleanCc.length > 0 ? [`Cc: ${cleanCc.join(', ')}`] : []),
             `Subject: ${encodedSubject}`,
             `Message-ID: ${msgId}`,
             `Date: ${new Date().toUTCString()}`,

@@ -436,16 +436,18 @@ export default function SettingsView({
     }
   };
 
+  const extractEmailsFromInput = (raw: string): string[] => {
+    const matches = String(raw || '').match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+    return Array.from(new Set(matches.map((m) => m.toLowerCase())));
+  };
+
   const addRecipient = (ruleId: string, field: 'toEmails' | 'ccEmails', rawVal: string) => {
-    const parts = rawVal
-      .split(/[,;\s]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => s.includes('@'));
+    const parts = extractEmailsFromInput(rawVal);
     if (parts.length === 0) return;
 
     const nextRules = rules.map((r) => {
       if (r.id !== ruleId) return r;
-      const existing = new Set(r[field].map((e) => e.trim().toLowerCase()));
+      const existing = new Set(r[field].flatMap((e) => extractEmailsFromInput(e)));
       parts.forEach((p) => existing.add(p));
       return { ...r, [field]: Array.from(existing) };
     });
@@ -465,14 +467,11 @@ export default function SettingsView({
   };
 
   const addCcToAllRules = () => {
-    const parts = bulkCcInput
-      .split(/[,;\s]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => s.includes('@'));
+    const parts = extractEmailsFromInput(bulkCcInput);
     if (parts.length === 0) return;
 
     const nextRules = rules.map((r) => {
-      const existing = new Set(r.ccEmails.map((e) => e.trim().toLowerCase()));
+      const existing = new Set(r.ccEmails.flatMap((e) => extractEmailsFromInput(e)));
       parts.forEach((p) => existing.add(p));
       return { ...r, ccEmails: Array.from(existing) };
     });
