@@ -413,19 +413,19 @@ export default function OfficialVsRealView() {
 
       switch (selectedFilter) {
         case 'ALL_DIFFS':
-          if (r.category === 'FULL_MATCH') return false;
+          if (r.category === 'FULL_MATCH' || r.category === 'REAL_ACTIVE_NO_ZUP_SUBCON') return false;
           break;
         case 'BOTH_ACTIVE':
           if (!(isRecordRealActive(r) && isRecordZupActive(r))) return false;
           break;
         case 'ALL_REAL_ACTIVE':
-          if (!isRecordRealActive(r)) return false;
+          if (!isRecordRealActive(r) || r.category === 'REAL_ACTIVE_NO_ZUP_SUBCON') return false;
           break;
         case 'ALL_ZUP_ACTIVE':
           if (!isRecordZupActive(r)) return false;
           break;
         case 'ONLY_REAL_ACTIVE':
-          if (!(isRecordRealActive(r) && !isRecordZupActive(r))) return false;
+          if (!(isRecordRealActive(r) && !isRecordZupActive(r)) || r.category === 'REAL_ACTIVE_NO_ZUP_SUBCON') return false;
           break;
         case 'ONLY_ZUP_ACTIVE':
           if (!(!isRecordRealActive(r) && isRecordZupActive(r))) return false;
@@ -503,8 +503,14 @@ export default function OfficialVsRealView() {
     let onlyReal = 0;
     let onlyZupExited = 0;
     let onlyZupNoEba = 0;
+    let subconOnly = 0;
 
     for (const r of recs) {
+      // Subcontractors (SUBCON / SUNCON / Taşeron) are tracked separately and excluded from comparison ratios
+      if (r.category === 'REAL_ACTIVE_NO_ZUP_SUBCON') {
+        subconOnly++;
+        continue;
+      }
       const inReal = isRecordRealActive(r);
       const inZup = isRecordZupActive(r);
       if (inReal && inZup) {
@@ -535,6 +541,7 @@ export default function OfficialVsRealView() {
       onlyZup,
       onlyZupExited,
       onlyZupNoEba,
+      subconOnly,
       realActiveTotal,
       zupActiveTotal,
       uniqueGrandTotal,
@@ -1075,8 +1082,17 @@ export default function OfficialVsRealView() {
         titleRu: 'В eBA Активен / Нет в 1С ЗУП',
         subTr: `${summary.realActiveNotInZupRecentHire} kişi ${metadata.zupDate.slice(0, 5)} sonrası yeni giriş`,
         subRu: `${summary.realActiveNotInZupRecentHire} чел. приняты после ${metadata.zupDate.slice(0, 5)}`,
-        count: summary.realActiveNotInZupTotal,
+        count: summary.realActiveNotInZupMainFirm,
         tone: 'amber',
+      },
+      {
+        id: 'REAL_ACTIVE_NO_ZUP_SUBCON',
+        titleTr: 'Taşeron Personel (1C ZUP Dışı)',
+        titleRu: 'Субподрядчики (вне 1С ЗУП)',
+        subTr: 'Oran ve analitiklerden hariç tutulur',
+        subRu: 'Исключены из расчёта % и аналитики',
+        count: poolStats.subconOnly,
+        tone: 'slate',
       },
       {
         id: 'ZUP_ONLY_NO_EBA',

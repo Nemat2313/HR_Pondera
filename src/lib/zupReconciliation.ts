@@ -866,6 +866,17 @@ export function parseZupWorksheetRows(rawRows: any[][]): ZupOfficialRecord[] {
   return records;
 }
 
+/**
+ * Detects subcontractor (taşeron) companies in eBA `firma` field (e.g. "SUBCON - ANTIKOR",
+ * "SUBCON - OOO VERTIKAL", "SUNCON - OOO ENKI", "SUBCON - OOO IET INJINIRING", etc.).
+ * Automatically covers future hires under any subcontractor firm.
+ */
+export function isSubcontractorFirm(firma?: string | null): boolean {
+  const raw = String(firma || '').trim().toUpperCase();
+  if (!raw) return false;
+  return /(?:^|[\s\-_/])(?:SUBCON|SUNCON|SUBCONTRACT|TAŞERON|TASERON|СУБПОДРЯД)/i.test(raw);
+}
+
 export function computeZupVsRealReconciliation(db: any) {
   ensureZupTableAndSeed(db);
 
@@ -1396,33 +1407,34 @@ export function computeZupVsRealReconciliation(db: any) {
     const pBucket = regionStatsMap[reg].projectsMap[prj];
 
     const isMatched = matchedEbaIds.has(r.id);
-    // Pondera bünyesinde taşeron ayrımı yoktur; tüm aktif personel Pondera kadrosu olarak değerlendirilir
-    const isMainFirm = true;
+    const isMainFirm = !isSubcontractorFirm(r.firma);
     const isTransferRow =
       r.genel_durum !== 'Mevcut' &&
       String(r.cikis_sebebi || '').toLowerCase().includes('transfer');
 
     if (r.genel_durum === 'Mevcut') {
-      realActiveTotal++;
-      regionStatsMap[reg].realActive++;
-      pBucket.realActive++;
       if (isMainFirm) {
+        realActiveTotal++;
         realActiveMainFirm++;
+        regionStatsMap[reg].realActive++;
+        pBucket.realActive++;
       } else {
         realActiveSubcon++;
       }
 
       if (isMatched) {
-        regionStatsMap[reg].inZupOfficial++;
-        pBucket.inZupOfficial++;
+        if (isMainFirm) {
+          regionStatsMap[reg].inZupOfficial++;
+          pBucket.inZupOfficial++;
+        }
       } else {
-        realActiveNotInZupTotal++;
         const hireIso = normalizeDateValue(r.ise_giris_tarihi);
         const isAfterZupDate = Boolean(hireIso && hireIso >= zupCutoffIso);
-        if (isAfterZupDate) {
-          realActiveNotInZupRecentHire++;
-        }
         if (isMainFirm) {
+          realActiveNotInZupTotal++;
+          if (isAfterZupDate) {
+            realActiveNotInZupRecentHire++;
+          }
           realActiveNotInZupMainFirm++;
           regionStatsMap[reg].missingMainFirm++;
           pBucket.missingMainFirm++;
@@ -1443,7 +1455,7 @@ export function computeZupVsRealReconciliation(db: any) {
         auditRecords.push({
           id: `real-only-${r.id}`,
           category: isMainFirm ? 'REAL_ACTIVE_NO_ZUP_MAIN' : 'REAL_ACTIVE_NO_ZUP_SUBCON',
-          risk: isMainFirm ? 'Kritik' : 'Orta',
+          risk: isMainFirm ? 'Kritik' : 'Dusuk',
           matchMethod: 'NONE',
           diffFlags: isMainFirm
             ? isAfterZupDate
@@ -1566,6 +1578,7 @@ export function computeZupVsRealReconciliation(db: any) {
 
   for (const r of ebaRows) {
     if (r.genel_durum !== 'Mevcut') continue;
+    const isMainFirm = !isSubcontractorFirm(r.firma);
     let rawJson: Record<string, any> = {};
     if (r.all_data_json) {
       try {
@@ -1574,14 +1587,14 @@ export function computeZupVsRealReconciliation(db: any) {
     }
     const p = classifyWorkPermitFromRow(r.uyruk, rawJson);
     const bucket = p === 'RF_CITIZEN' || p === 'VNJ_RVP' ? 'RESIDENT' : p === 'OTHER_PENDING' ? 'QUOTA_RNR' : p;
-    ebaActivePermitCounts[bucket] = (ebaActivePermitCounts[bucket] || 0) + 1;
-    if (!matchedEbaIds.has(r.id)) {
-      const isMainFirm = String(r.firma || '').toUpperCase().includes('PONDERA');
-      if (isMainFirm) {
+    // Exclude subcontractors from Real vs 1C permit analytics counts
+    if (isMainFirm) {
+      ebaActivePermitCounts[bucket] = (ebaActivePermitCounts[bucket] || 0) + 1;
+      if (!matchedEbaIds.has(r.id)) {
         ebaRealOnlyMainPermitCounts[bucket] = (ebaRealOnlyMainPermitCounts[bucket] || 0) + 1;
-      } else {
-        ebaRealOnlySubconPermitCounts[bucket] = (ebaRealOnlySubconPermitCounts[bucket] || 0) + 1;
       }
+    } else if (!matchedEbaIds.has(r.id)) {
+      ebaRealOnlySubconPermitCounts[bucket] = (ebaRealOnlySubconPermitCounts[bucket] || 0) + 1;
     }
   }
 
@@ -1610,10 +1623,10 @@ export function computeZupVsRealReconciliation(db: any) {
   }));
 
   const matchedActiveMainFirm = Math.max(0, realActiveMainFirm - realActiveNotInZupMainFirm);
-  const matchedActiveRateAll =
-    realActiveTotal > 0 ? Number(((matchedActiveBoth / realActiveTotal) * 100).toFixed(1)) : 0;
   const matchedActiveRateMainFirm =
     realActiveMainFirm > 0 ? Number(((matchedActiveMainFirm / realActiveMainFirm) * 100).toFixed(1)) : 0;
+  // Exclude subcontractors from official comparison ratio
+  const matchedActiveRateAll = matchedActiveRateMainFirm;
 
   const ebaIso = normalizeDateValue(ebaDate);
   const zupIso = normalizeDateValue(zupDate);
@@ -1831,20 +1844,19 @@ export function filterZupReconciliationByScope(
       permitMap[zupBucket].zupCount++;
       permitMap[zupBucket].zupTransferCount++;
       if (flags.length > 0) totalMatchedWithDataDiff++;
-    } else if (cat === 'REAL_ACTIVE_NO_ZUP_MAIN' || cat === 'REAL_ACTIVE_NO_ZUP_SUBCON') {
+    } else if (cat === 'REAL_ACTIVE_NO_ZUP_MAIN') {
       realActiveTotal++;
       realActiveNotInZupTotal++;
       permitMap[ebaBucket].realActiveCount++;
       if (flags.includes('RECENT_HIRE_AFTER_ZUP')) realActiveNotInZupRecentHire++;
-      if (cat === 'REAL_ACTIVE_NO_ZUP_MAIN') {
-        realActiveMainFirm++;
-        realActiveNotInZupMainFirm++;
-        permitMap[ebaBucket].realOnlyMainCount++;
-      } else {
-        realActiveSubcon++;
-        realActiveNotInZupSubcon++;
-        permitMap[ebaBucket].realOnlySubconCount++;
-      }
+      realActiveMainFirm++;
+      realActiveNotInZupMainFirm++;
+      permitMap[ebaBucket].realOnlyMainCount++;
+    } else if (cat === 'REAL_ACTIVE_NO_ZUP_SUBCON') {
+      // Subcontractors are tracked separately and excluded from Real vs 1C comparison ratios & permit analytics
+      realActiveSubcon++;
+      realActiveNotInZupSubcon++;
+      permitMap[ebaBucket].realOnlySubconCount++;
     } else if (cat === 'ZUP_ACTIVE_REAL_EXIT') {
       zupActiveButRealExited++;
       permitMap[zupBucket].zupCount++;
@@ -1857,12 +1869,11 @@ export function filterZupReconciliationByScope(
 
   const zupOfficialTotal =
     matchedActiveBoth + zupTransferPermitCheckCount + zupActiveButRealExited + zupOnlyNotInRealDB;
-  const matchedActiveRateAll =
-    realActiveTotal > 0 ? Number(((matchedActiveBoth / realActiveTotal) * 100).toFixed(1)) : 0;
   const matchedActiveRateMainFirm =
     realActiveMainFirm > 0
       ? Number(((matchedActiveMainFirm / realActiveMainFirm) * 100).toFixed(1))
       : 0;
+  const matchedActiveRateAll = matchedActiveRateMainFirm;
 
   const byPermitStatus = Array.isArray(data.byPermitStatus)
     ? data.byPermitStatus.map((row: any) => {
