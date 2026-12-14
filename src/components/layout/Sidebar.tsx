@@ -283,7 +283,7 @@ export default function Sidebar({
       : navGroups.map((group) => ({
           ...group,
           items: group.items.filter((item) => {
-            if (item.id === 'settings') {
+            if (item.id === 'settings' || item.id === 'patent_ndfl') {
               return user?.role === 'admin';
             }
             return true;

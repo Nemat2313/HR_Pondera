@@ -179,6 +179,10 @@ export default function HomeCommandView({
   }, []);
 
   useEffect(() => {
+    if (user?.role !== 'admin') {
+      setPatentStats(null);
+      return;
+    }
     let active = true;
     fetch('/api/patent-ndfl?year=2026', { headers: { ...getAuthHeaders() } })
       .then((r) => (r.ok ? r.json() : null))
@@ -196,7 +200,7 @@ export default function HomeCommandView({
     return () => {
       active = false;
     };
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, user?.role]);
 
   const togglePin = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1326,6 +1330,8 @@ export default function HomeCommandView({
     [stats, patentStats]
   );
 
+  const isAdmin = user?.role === 'admin';
+
   const visibleGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     return groups
@@ -1334,6 +1340,7 @@ export default function HomeCommandView({
           .filter((s) => {
             if (isIdariOnly) return s.id === 'powerise_ops';
             if (isViewer && s.hideForViewer) return false;
+            if (s.id === 'patent_ndfl' && !isAdmin) return false;
             return true;
           })
           .map((s) => {
@@ -1351,7 +1358,7 @@ export default function HomeCommandView({
         return { ...g, sections: secs };
       })
       .filter(Boolean) as GroupContainer[];
-  }, [groups, isIdariOnly, isViewer, query]);
+  }, [groups, isIdariOnly, isViewer, isAdmin, query]);
 
   const allLinksMap = useMemo(() => {
     const mp = new Map<string, SubLink>();
@@ -1359,11 +1366,12 @@ export default function HomeCommandView({
       for (const s of g.sections) {
         if (isViewer && s.hideForViewer) continue;
         if (isIdariOnly && s.id !== 'powerise_ops') continue;
+        if (s.id === 'patent_ndfl' && !isAdmin) continue;
         for (const lk of s.links) mp.set(lk.id, lk);
       }
     }
     return mp;
-  }, [groups, isViewer, isIdariOnly]);
+  }, [groups, isViewer, isIdariOnly, isAdmin]);
 
   const pinnedLinks = useMemo(
     () => pinnedIds.map((id) => allLinksMap.get(id)).filter(Boolean) as SubLink[],

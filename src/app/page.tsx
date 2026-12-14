@@ -356,6 +356,13 @@ export default function Home() {
       });
       return;
     }
+    if (pageId === 'patent_ndfl' && user?.role !== 'admin') {
+      showPermissionDenied({
+        actionLabelTr: 'SNG Patent & НДФЛ',
+        actionLabelRu: 'Патент и НДФЛ',
+      });
+      return;
+    }
     if (pageId === 'gosuslugi_analytics') {
       setGosuslugiInitialSubTab('analytics');
       setActiveTab('gosuslugi');
@@ -446,6 +453,8 @@ export default function Home() {
       : activeTab === 'camp_management'
       ? 'camp_management'
       : 'travel_tickets'
+    : activeTab === 'patent_ndfl' && user?.role !== 'admin'
+    ? 'home'
     : activeTab;
 
   return (
@@ -462,6 +471,13 @@ export default function Home() {
             showPermissionDenied({
               actionLabelTr: 'Ayarlar & Yönetim',
               actionLabelRu: 'Настройки системы',
+            });
+            return;
+          }
+          if (tab === 'patent_ndfl' && user?.role !== 'admin') {
+            showPermissionDenied({
+              actionLabelTr: 'SNG Patent & НДФЛ',
+              actionLabelRu: 'Патент и НДФЛ',
             });
             return;
           }
@@ -614,7 +630,7 @@ export default function Home() {
           />
         )}
 
-        {effectiveTab === 'patent_ndfl' && <PatentNdflView initialSubTab={patentInitialSubTab} />}
+        {effectiveTab === 'patent_ndfl' && user?.role === 'admin' && <PatentNdflView initialSubTab={patentInitialSubTab} />}
 
         {effectiveTab === 'compliance' && (
           <ComplianceAnalyticsView

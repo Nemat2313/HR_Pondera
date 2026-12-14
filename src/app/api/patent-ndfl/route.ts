@@ -183,6 +183,13 @@ function buildEmployeeInnLookup(db: ReturnType<typeof getDb>) {
 
 export async function GET(request: Request) {
   try {
+    const sessionUser = getSessionUserFromRequest(request);
+    if (!sessionUser || sessionUser.role !== 'admin') {
+      return NextResponse.json(
+        { success: false, message: 'Bu sayfaya yalnızca admin kullanıcılar erişebilir.' },
+        { status: 403 }
+      );
+    }
     const db = getDb();
     ensurePatentNdflTables(db);
     const { searchParams } = new URL(request.url);
@@ -822,9 +829,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const sessionUser = getSessionUserFromRequest(request);
-    if (sessionUser && sessionUser.role === 'viewer') {
+    if (!sessionUser || sessionUser.role !== 'admin') {
       return NextResponse.json(
-        { success: false, message: 'Gözlemci (Viewer) rolünün bu işlem için yetkisi yoktur.' },
+        { success: false, message: 'Bu işlem için yalnızca admin kullanıcıların yetkisi vardır.' },
         { status: 403 }
       );
     }
