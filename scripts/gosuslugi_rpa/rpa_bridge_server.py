@@ -26,7 +26,7 @@ if sys.platform == "win32" and sys.stdout and hasattr(sys.stdout, "reconfigure")
 
 PORT = 8088
 CHROME_CDP_PORT = 9222
-BRIDGE_VERSION = "2.8.12"
+BRIDGE_VERSION = "2.8.13"
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 MANUAL_CONTINUE_SIGNAL = os.path.join(CURRENT_DIR, "manual_continue.signal")
 PAUSE_SIGNAL_FILE = os.path.join(CURRENT_DIR, "rpa_pause.signal")
@@ -858,8 +858,8 @@ def auto_update_scripts_from_server():
                                 updated_files.append(base_name)
                     if updated_files:
                         print(f"[RPA BRIDGE] Авто-обновление с сервера hr.pondera.network: обновлены {', '.join(updated_files)}")
-    except Exception:
-        pass
+    except Exception as _upd_err:
+        print(f"[RPA BRIDGE] Проверка авто-обновления не удалась: {_upd_err}")
 
 
 def run_robot_worker(

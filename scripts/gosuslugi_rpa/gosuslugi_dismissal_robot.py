@@ -521,7 +521,7 @@ class GosuslugiDismissalBot:
                         for (const b of btns) {
                             const txt = (b.innerText || b.textContent || '').trim();
                             const r = b.getBoundingClientRect();
-                            if (txt.includes('Продолжить') && r.width > 30 && r.height > 15) {
+                            if ((txt.includes('Продолжить') || txt === 'Далее' || txt.includes('Далее')) && r.width > 30 && r.height > 15) {
                                 const st = window.getComputedStyle(b);
                                 if (st.visibility !== 'hidden' && st.display !== 'none' && parseFloat(st.opacity || '1') > 0.05) {
                                     cont = b;
@@ -4261,6 +4261,12 @@ class GosuslugiDismissalBot:
                 else:
                     self.set_address_checkbox("Нет квартиры", "apartmentCheckbox", True)
 
+                # Blur active input so Angular flushes address/index/checkbox validation before Continue
+                try:
+                    self.page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
+                except Exception:
+                    pass
+                self.page.wait_for_timeout(450)
                 return True
             return False
 
@@ -4301,7 +4307,12 @@ class GosuslugiDismissalBot:
             self.page.wait_for_timeout(300)
 
         self.page.wait_for_timeout(300)
-        for _ in range(6):
+        for _ in range(8):
+            # Wait briefly for 'Продолжить' / 'Далее' to activate (especially right after Step 11b work address)
+            for _en_wait in range(12):
+                if _is_continue_enabled_js():
+                    break
+                self.page.wait_for_timeout(250)
             if _is_continue_enabled_js():
                 self._click_continue_js_and_mouse()
             for _w in range(12):
@@ -4309,6 +4320,12 @@ class GosuslugiDismissalBot:
                 self.check_and_handle_error_modal()
                 if not addr_filled and _fill_work_address_if_visible():
                     addr_filled = True
+                    # Immediately wait for button activation on Step 11b address screen and click Continue/Next
+                    for _aw in range(16):
+                        if _is_continue_enabled_js():
+                            self._click_continue_js_and_mouse()
+                            break
+                        self.page.wait_for_timeout(250)
                     break
                 if self._is_on_step12_mvd_screen_js() or self._has_advanced_past_step12_js():
                     break
