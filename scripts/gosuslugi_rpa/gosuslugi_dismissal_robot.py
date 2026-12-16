@@ -3953,6 +3953,8 @@ class GosuslugiDismissalBot:
         for _ in range(int(max_wait_sec * 2.2)):
             if os.path.exists(PAUSE_SIGNAL_FILE):
                 self.wait_if_paused_or_logged_out()
+            # Handle 'Данные не найдены в базе МВД' warning screen if it arrives asynchronously after Step 10
+            self.check_and_handle_error_modal()
             # Handle optional INN screen for NO_DOC employees before Step 11
             inn_loc = self.page.locator("#c_foreignerINN:visible, input[id*='foreignerINN']:visible, input[name*='foreignerINN']:visible")
             if inn_loc.count() > 0 and inn_loc.first.is_visible():
@@ -4051,7 +4053,22 @@ class GosuslugiDismissalBot:
 
                     dic_inp = self.page.locator("input#dic16:visible, input#dic16_prof:visible, input[id*='dic16']:visible").first
                     selected_prof = (dic_inp.input_value() or "").strip() if dic_inp.count() > 0 else ""
-                    if _norm_prof(selected_prof) != _norm_prof(pos_str):
+                    if not selected_prof:
+                        selected_prof = str(
+                            self.page.evaluate(
+                                """() => {
+                                    const inp = document.querySelector("input#dic16, input#dic16_prof, input[id*='dic16']");
+                                    if (!inp) return "";
+                                    if (inp.value && inp.value.trim()) return inp.value.trim();
+                                    const wrap = inp.closest("lib-dictionary, epgu-constructor-dictionary, .dictionary-wrapper, .field-wrapper") || inp.parentElement;
+                                    if (!wrap) return "";
+                                    const txt = (wrap.innerText || "").replace(/^Профессия\\s*/i, "").trim();
+                                    return txt.split("\\n")[0].trim();
+                                }"""
+                            )
+                            or ""
+                        ).strip()
+                    if selected_prof and _norm_prof(selected_prof) != _norm_prof(pos_str):
                         logger.warning(
                             f"Step 11: Справочник выбрал неподходящую профессию «{selected_prof}» вместо «{pos_str}» -> очищаем и вводим вручную!"
                         )
@@ -4251,6 +4268,7 @@ class GosuslugiDismissalBot:
         postal_code = m_post.group(1) if m_post else str(self.cfg.get("WORK_POSTAL_CODE") or "")
 
         def _fill_work_address_if_visible() -> bool:
+            # Never confuse the Contract screen's profession dropdown (.search-input) with the Work Address screen!
             has_addr_widget = (
                 self.page.locator(
                     "epgu-constructor-address-input textarea:visible, "
@@ -4258,9 +4276,7 @@ class GosuslugiDismissalBot:
                     "epgu-constructor-fias-address textarea:visible, "
                     "epgu-constructor-fias-address input:not([type='checkbox']):not([type='radio']):visible, "
                     "lib-dadata-widget textarea:visible, "
-                    "lib-dadata-widget input:not([type='checkbox']):not([type='radio']):visible, "
-                    "textarea.search-input:visible, "
-                    "input.search-input:visible"
+                    "lib-dadata-widget input:not([type='checkbox']):not([type='radio']):visible"
                 ).count() > 0
             )
             if not has_addr_widget:
