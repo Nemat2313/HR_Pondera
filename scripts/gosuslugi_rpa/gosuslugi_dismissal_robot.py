@@ -1769,19 +1769,35 @@ class GosuslugiDismissalBot:
             queries_to_try.append(street_fallback_query)
 
         addr_textarea = self.page.locator(
-            "epgu-constructor-address-input textarea, "
-            "lib-dadata-widget textarea, "
-            "textarea.search-input"
+            "epgu-constructor-address-input textarea:visible, "
+            "epgu-constructor-address-input input:not([type='checkbox']):not([type='radio']):visible, "
+            "epgu-constructor-fias-address textarea:visible, "
+            "epgu-constructor-fias-address input:not([type='checkbox']):not([type='radio']):visible, "
+            "lib-dadata-widget textarea:visible, "
+            "lib-dadata-widget input:not([type='checkbox']):not([type='radio']):visible, "
+            "textarea.search-input:visible, "
+            "input.search-input:visible, "
+            "input[placeholder*='адрес' i]:visible, "
+            "textarea[placeholder*='адрес' i]:visible"
         ).first
+        if addr_textarea.count() == 0:
+            # Fallback on dedicated 'Укажите фактический адрес места работы иностранца' screen
+            addr_textarea = self.page.locator(
+                "textarea:visible, input[type='text']:visible, input:not([type]):visible"
+            ).first
 
         lookup_selector = (
             "epgu-constructor-address-input .lookup-item:not(.nothing-found):visible, "
+            "epgu-constructor-fias-address .lookup-item:not(.nothing-found):visible, "
             "lib-dadata-widget .lookup-item:not(.nothing-found):visible, "
             "#lookup-list-wrap .lookup-item:not(.nothing-found):visible, "
-            ".lookup-item:not(.nothing-found):visible"
+            ".lookup-item:not(.nothing-found):visible, "
+            "[role='option']:visible, "
+            ".dropdown-item:visible"
         )
 
         for dadata_query in queries_to_try:
+            logger.info(f"Step 11b (Work Address): Entering '{dadata_query}' into address field...")
             if addr_textarea.count() > 0 and addr_textarea.is_visible():
                 addr_textarea.click()
                 self.page.wait_for_timeout(150)
@@ -4197,7 +4213,36 @@ class GosuslugiDismissalBot:
         postal_code = m_post.group(1) if m_post else str(self.cfg.get("WORK_POSTAL_CODE") or "")
 
         def _fill_work_address_if_visible() -> bool:
-            if self.page.locator("epgu-constructor-address-input textarea:visible, lib-dadata-widget textarea:visible, textarea.search-input:visible").count() > 0:
+            has_addr_widget = (
+                self.page.locator(
+                    "epgu-constructor-address-input textarea:visible, "
+                    "epgu-constructor-address-input input:not([type='checkbox']):not([type='radio']):visible, "
+                    "epgu-constructor-fias-address textarea:visible, "
+                    "epgu-constructor-fias-address input:not([type='checkbox']):not([type='radio']):visible, "
+                    "lib-dadata-widget textarea:visible, "
+                    "lib-dadata-widget input:not([type='checkbox']):not([type='radio']):visible, "
+                    "textarea.search-input:visible, "
+                    "input.search-input:visible"
+                ).count() > 0
+            )
+            if not has_addr_widget:
+                try:
+                    has_addr_widget = bool(
+                        self.page.evaluate(
+                            """() => Array.from(document.querySelectorAll('h1, h2, h3, label')).some(el => {
+                                const r = el.getBoundingClientRect();
+                                const low = (el.innerText || '').toLowerCase();
+                                return r.width > 5 && (
+                                    low.includes('фактический адрес места работы') ||
+                                    low.includes('адрес места работы')
+                                );
+                            })"""
+                        )
+                    )
+                except Exception:
+                    has_addr_widget = False
+            if has_addr_widget:
+                logger.info(f"Step 11b: Detected work address screen -> filling «{work_addr}»...")
                 self.select_dadata_work_address(work_addr)
                 # Extract real house/building and apartment/office numbers from work_addr if present
                 m_house = re.search(
