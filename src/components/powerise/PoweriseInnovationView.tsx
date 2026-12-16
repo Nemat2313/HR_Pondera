@@ -142,16 +142,16 @@ export default function PoweriseInnovationView() {
           </div>
         </div>
 
-        {/* Action Button: YouTube Video */}
+        {/* Action Button: Direct Video */}
         <div className="flex items-center gap-2.5">
           <a
-            href="https://www.youtube.com/watch?v=UQWgBJtFEJU"
+            href="https://powerise.ru/videos/powerise-platform-overview.mp4"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-500/40 bg-rose-100/85 hover:bg-rose-200/80 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-950 dark:text-rose-100 text-xs font-semibold shadow-2xs transition-all cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-current text-rose-700 dark:text-rose-300" />
-            <span>{lang === 'ru' ? 'Смотреть на YouTube' : 'YouTube Tanıtım Videosu'}</span>
+            <span>{lang === 'ru' ? 'Открыть видео (Powerise)' : 'Tanıtım Videosunu Aç'}</span>
             <ExternalLink className="w-3 h-3 text-rose-700 dark:text-rose-300" />
           </a>
         </div>
@@ -226,23 +226,23 @@ export default function PoweriseInnovationView() {
                     </div>
                   </div>
                   <a
-                    href="https://www.youtube.com/watch?v=UQWgBJtFEJU"
+                    href="https://powerise.ru/videos/powerise-platform-overview.mp4"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-500/40 bg-rose-100/85 hover:bg-rose-200/80 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-950 dark:text-rose-100 text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-all"
                   >
-                    <span>{lang === 'ru' ? 'В YouTube' : "YouTube'da Aç"}</span>
+                    <span>{lang === 'ru' ? 'Открыть в новом окне' : 'Yeni Sekmede Aç'}</span>
                     <ExternalLink className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300" />
                   </a>
                 </div>
 
                 <div className="relative aspect-[16/9] w-full bg-black">
-                  <iframe
-                    src="https://www.youtube.com/embed/UQWgBJtFEJU?rel=0"
-                    title="Powerise Saha ve Şantiye Uygulamaları Tanıtımı"
-                    className="w-full h-full border-0"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
+                  <video
+                    src="https://powerise.ru/videos/powerise-platform-overview.mp4"
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full bg-black"
                   />
                 </div>
               </div>
