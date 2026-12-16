@@ -1608,6 +1608,7 @@ export default function GosuslugiDismissalPanel({
           pdf_filename: singleWorker.pdfFilename || '',
           status_pdf_filename: singleWorker.statusPdfFilename || '',
           submitted_at: singleWorker.submittedAt || '',
+          company_name: String((singleWorker as any).orgName || expectedCompanyName || '').trim(),
         },
       ];
     } else {
@@ -1629,6 +1630,7 @@ export default function GosuslugiDismissalPanel({
           pdf_filename: w.pdfFilename || '',
           status_pdf_filename: w.statusPdfFilename || '',
           submitted_at: w.submittedAt || '',
+          company_name: String((w as any).orgName || expectedCompanyName || '').trim(),
         });
       }
       for (const r of serverSubmittedList) {
@@ -1648,6 +1650,7 @@ export default function GosuslugiDismissalPanel({
           pdf_filename: String(r.pdf_filename || '').trim(),
           status_pdf_filename: String(r.status_pdf_filename || '').trim(),
           submitted_at: String(r.submitted_at || '').trim(),
+          company_name: String(r.company_name || r.org_name || expectedCompanyName || '').trim(),
         });
       }
     }
