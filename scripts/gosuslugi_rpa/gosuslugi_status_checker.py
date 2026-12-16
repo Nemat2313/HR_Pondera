@@ -2707,6 +2707,49 @@ def run_fast_json_status_sync_on_page(
             logger.info("Fast JSON status sync skipped: Gosuslugi session is logged out.")
             return 0
 
+        # Detect which company is currently logged into Gosuslugi in Chrome so we ONLY check
+        # applications belonging to that company (and skip other companies' records without wasting searches).
+        active_gosuslugi_org_id = ""
+        active_gosuslugi_org_label = ""
+        try:
+            import company_guard as _cg
+            hdr_text = page.evaluate(
+                """() => {
+                    const els = Array.from(document.querySelectorAll('header, nav, .lk-header, .org-name, .user-name, [class*="org"], [class*="header"]'));
+                    const parts = els.map(e => (e.innerText || '').trim()).filter(Boolean);
+                    return parts.join(' | ').slice(0, 3000);
+                }"""
+            ) or ""
+            detected_orgs = _cg.detect_known_companies_in_text(hdr_text)
+            if len(detected_orgs) == 1:
+                active_gosuslugi_org_id, active_gosuslugi_org_label = detected_orgs[0]
+                logger.info(
+                    f"[COMPANY FILTER] Активный кабинет Госуслуг: {active_gosuslugi_org_label} — проверяем только заявки этой организации."
+                )
+        except Exception as _cg_err:
+            logger.debug(f"Company filter detection note: {_cg_err}")
+
+        if active_gosuslugi_org_id:
+            try:
+                import company_guard as _cg
+                filtered_targets = []
+                skipped_other_org = 0
+                for _r in target_records:
+                    _rec_org = str(_r.get("company_name") or _r.get("org_name") or _r.get("orgName") or "").strip()
+                    if _rec_org:
+                        _rec_ident = _cg.resolve_company_identity(_rec_org)
+                        if _rec_ident and _rec_ident.get("id") and _rec_ident["id"] != active_gosuslugi_org_id:
+                            skipped_other_org += 1
+                            continue
+                    filtered_targets.append(_r)
+                if skipped_other_org > 0:
+                    logger.info(
+                        f"[COMPANY FILTER] Пропущено {skipped_other_org} заявок других организаций (осталось {len(filtered_targets)} для {active_gosuslugi_org_label})."
+                    )
+                target_records = filtered_targets
+            except Exception as _cf_err:
+                logger.debug(f"Company filter apply note: {_cf_err}")
+
         bulk_orders = fetch_bulk_orders_via_api(
             page,
             max_pages=max_pages,
@@ -2950,6 +2993,44 @@ def run_fast_json_status_sync_on_page(
                 assigned_app_nos_to_sicil[final_app_no] = sicil
 
             new_status = str(matched_order.get("gosuslugi_status") or "").strip()
+
+            # Inner-order deep verification: Gosuslugi's outer /orders list often stays stuck on
+            # 'Заявление зарегистрировано' even when the inner /order/<feed_id> timeline already shows
+            # 'Услуга оказана' / 'Уведомление принято' (common on Hiring & Dismissal notifications).
+            inner_feed_id = str(matched_order.get("feed_id") or "").strip()
+            if (
+                allow_single_search
+                and inner_feed_id
+                and new_status in ("Заявление зарегистрировано", "Промежуточные результаты по заявлению", "В обработке")
+            ):
+                try:
+                    order_detail_url = f"https://lk.gosuslugi.ru/order/{inner_feed_id}"
+                    page.goto(order_detail_url, wait_until="domcontentloaded", timeout=25000)
+                    inner_body = ""
+                    for _iw in range(10):
+                        page.wait_for_timeout(450)
+                        inner_body = page.evaluate("() => (document.body && document.body.innerText) || ''") or ""
+                        low_ib = inner_body.lower().replace("ё", "е")
+                        if "услуга оказана" in low_ib or "уведомление принято" in low_ib or "услуга отказана" in low_ib or "действия" in low_ib:
+                            break
+                    low_ib = inner_body.lower().replace("ё", "е")
+                    if "услуга оказана" in low_ib or "уведомление принято" in low_ib:
+                        new_status = "Услуга оказана"
+                        matched_order["gosuslugi_status"] = "Услуга оказана"
+                        matched_order["status_detail"] = "Услуга оказана | Уведомление принято (из карточки заявления)"
+                        logger.info(
+                            f"  -> [INNER ORDER] № {final_app_no} ({worker_name}): внутри карточки подтверждён статус «Услуга оказана»!"
+                        )
+                    elif "услуга отказана" in low_ib or "отказ в приеме" in low_ib or "в предоставлении услуги отказано" in low_ib:
+                        new_status = "Услуга отказана"
+                        matched_order["gosuslugi_status"] = "Услуга отказана"
+                        matched_order["status_detail"] = "Услуга отказана (из карточки заявления)"
+                        logger.info(
+                            f"  -> [INNER ORDER] № {final_app_no} ({worker_name}): внутри карточки найден статус «Услуга отказана»."
+                        )
+                except Exception as _inner_err:
+                    logger.debug(f"Inner order check note for № {final_app_no}: {_inner_err}")
+
             if (
                 raw_app_no == final_app_no
                 and prev_status in ("Услуга оказана", "Услуга отказана")
