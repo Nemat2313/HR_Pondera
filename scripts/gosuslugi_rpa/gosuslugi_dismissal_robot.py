@@ -4031,20 +4031,52 @@ class GosuslugiDismissalBot:
 
         if self.page.locator("input#dic16:visible, input#dic16_prof:visible, input[id*='dic16']:visible").count() > 0:
             try:
-                pos_words = [w for w in re.split(r"\s+", pos_str) if len(w) >= 3]
-                match_kws = [pos_str]
-                if len(pos_words) >= 2:
-                    match_kws.append(" ".join(pos_words[:2]))
                 matched_official_prof = self.select_lookup_option_mvd_style(
                     input_selector="input#dic16, input#dic16_prof, input[id*='dic16']",
                     type_text=pos_str,
-                    match_keywords=match_kws,
+                    match_keywords=[pos_str],
                     step_label=f"Step 11 (Профессия по справочнику: {pos_str})",
                     click_continue_after=False,
                     max_attempts=2,
                 )
             except Exception as e:
                 logger.debug(f"Step 11 official profession lookup note: {e}")
+
+            # STRICT EXACT-MATCH VERIFICATION:
+            # Never accept an unrelated partial match like 'Агрономы и специалисты родственных профессий' for 'Специалист'!
+            if matched_official_prof:
+                try:
+                    def _norm_prof(s: str) -> str:
+                        return re.sub(r"[^a-zа-я0-9]+", " ", (s or "").lower().replace("ё", "е")).strip()
+
+                    dic_inp = self.page.locator("input#dic16:visible, input#dic16_prof:visible, input[id*='dic16']:visible").first
+                    selected_prof = (dic_inp.input_value() or "").strip() if dic_inp.count() > 0 else ""
+                    if _norm_prof(selected_prof) != _norm_prof(pos_str):
+                        logger.warning(
+                            f"Step 11: Справочник выбрал неподходящую профессию «{selected_prof}» вместо «{pos_str}» -> очищаем и вводим вручную!"
+                        )
+                        # Clear the wrong dropdown selection via its 'x' button or input reset
+                        try:
+                            self.page.evaluate(
+                                """() => {
+                                    const inp = document.querySelector("input#dic16, input#dic16_prof, input[id*='dic16']");
+                                    if (!inp) return;
+                                    const wrap = inp.closest("lib-dictionary, epgu-constructor-dictionary, .input-wrapper, .field-wrapper") || inp.parentElement;
+                                    const clearBtn = wrap && wrap.querySelector("button.clear, .clear-icon, .icon-close, button[aria-label*='Очистить' i], svg");
+                                    if (clearBtn && typeof clearBtn.click === 'function') {
+                                        clearBtn.click();
+                                    }
+                                    inp.value = '';
+                                    inp.dispatchEvent(new Event('input', { bubbles: true }));
+                                    inp.dispatchEvent(new Event('change', { bubbles: true }));
+                                }"""
+                            )
+                        except Exception:
+                            pass
+                        self.page.wait_for_timeout(300)
+                        matched_official_prof = False
+                except Exception as e:
+                    logger.debug(f"Step 11 profession verification note: {e}")
 
         # Safety check: clicking the dropdown item can occasionally overlap 'Нет подходящей профессии' right below #dic16.
         # If official dictionary match succeeded, ensure 'Нет подходящей профессии' is NOT checked!
@@ -4092,8 +4124,14 @@ class GosuslugiDismissalBot:
             except Exception:
                 pass
 
-            if self.page.locator("input#si16:visible, input[name='si16']:visible").count() > 0:
-                self.type_masked_input("input#si16:visible, input[name='si16']:visible", pos_str)
+            manual_prof_sel = (
+                "input#si16:visible, input[name='si16']:visible, "
+                "epgu-constructor-string-input input:visible, "
+                "lib-plain-input input[type='text']:visible"
+            )
+            if self.page.locator(manual_prof_sel).count() > 0:
+                self.type_masked_input(manual_prof_sel, pos_str)
+                logger.info(f"Step 11: Вручную введена профессия «{pos_str}» (Нет подходящей профессии).")
 
         # 11c & 11d: Dates & Contract flags (Hiring vs Dismissal)
         if is_hiring:
