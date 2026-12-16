@@ -26,7 +26,7 @@ if sys.platform == "win32" and sys.stdout and hasattr(sys.stdout, "reconfigure")
 
 PORT = 8088
 CHROME_CDP_PORT = 9222
-BRIDGE_VERSION = "2.8.15"
+BRIDGE_VERSION = "2.8.16"
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 MANUAL_CONTINUE_SIGNAL = os.path.join(CURRENT_DIR, "manual_continue.signal")
 PAUSE_SIGNAL_FILE = os.path.join(CURRENT_DIR, "rpa_pause.signal")
@@ -807,42 +807,83 @@ def launch_chrome_debug():
         return False
 
 
+def _parse_semver_tuple(ver_str: str):
+    import re
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", str(ver_str or ""))
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
 def auto_update_scripts_from_server():
     """
-    Automatically downloads the latest Pondera_Gosuslugi_Agent.zip from https://hr.pondera.network/Pondera_Gosuslugi_Agent.zip
-    and updates local robot .py scripts so GitHub deployments immediately take effect on every client PC without manual zip re-extraction.
+    Automatically downloads the latest agent zip from the matching server
+    (cabinet.powerise.ru for Powerise agents, hr.pondera.network for Pondera agents)
+    and updates local robot .py scripts ONLY when the remote BRIDGE_VERSION is newer
+    (never downgrades!).
     """
     if os.path.basename(CURRENT_DIR).lower() == "gosuslugi_rpa" or os.path.exists(
         os.path.join(CURRENT_DIR, "..", "..", ".git")
     ):
-        return  # Skip inside git dev repo (scripts/gosuslugi_rpa or scripts/Pondera_Gosuslugi_Agent)
+        return  # Skip inside git dev repo
     import io
+    import re
     import zipfile
     import urllib.request
     import ssl
+
+    is_powerise_agent = (
+        os.path.exists(os.path.join(CURRENT_DIR, "START_POWERISE_RPA_BRIDGE.bat"))
+        or "powerise" in os.path.basename(CURRENT_DIR).lower()
+    )
+    server_label = "cabinet.powerise.ru" if is_powerise_agent else "hr.pondera.network"
+    base_zip_url = (
+        "https://cabinet.powerise.ru/Powerise_Gosuslugi_Agent.zip"
+        if is_powerise_agent
+        else "https://hr.pondera.network/Pondera_Gosuslugi_Agent.zip"
+    )
 
     try:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        url = f"https://hr.pondera.network/Pondera_Gosuslugi_Agent.zip?t={int(time.time())}"
+        url = f"{base_zip_url}?t={int(time.time())}"
         req = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
         with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
             if resp.status == 200:
                 zip_bytes = resp.read()
                 with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                    # Anti-downgrade guard: check remote BRIDGE_VERSION before overwriting anything
+                    remote_ver_str = "0.0.0"
+                    for member in zf.namelist():
+                        if os.path.basename(member) == "rpa_bridge_server.py":
+                            try:
+                                txt = zf.read(member).decode("utf-8", errors="ignore")
+                                mv = re.search(r'BRIDGE_VERSION\s*=\s*["\']([^"\']+)["\']', txt)
+                                if mv:
+                                    remote_ver_str = mv.group(1)
+                            except Exception:
+                                pass
+                            break
+
+                    local_ver = _parse_semver_tuple(BRIDGE_VERSION)
+                    remote_ver = _parse_semver_tuple(remote_ver_str)
+                    if remote_ver <= local_ver:
+                        return  # Already up to date (or local is newer); never downgrade!
+
                     updated_files = []
+                    allowed_files = {
+                        "company_guard.py",
+                        "gosuslugi_vks_robot.py",
+                        "gosuslugi_dismissal_robot.py",
+                        "gosuslugi_registration_robot.py",
+                        "gosuslugi_status_checker.py",
+                        "rpa_bridge_server.py",
+                        "START_POWERISE_RPA_BRIDGE.bat" if is_powerise_agent else "START_PONDERA_RPA_BRIDGE.bat",
+                    }
                     for member in zf.namelist():
                         base_name = os.path.basename(member)
-                        if base_name in (
-                            "company_guard.py",
-                            "gosuslugi_vks_robot.py",
-                            "gosuslugi_dismissal_robot.py",
-                            "gosuslugi_registration_robot.py",
-                            "gosuslugi_status_checker.py",
-                            "rpa_bridge_server.py",
-                            "START_PONDERA_RPA_BRIDGE.bat",
-                        ):
+                        if base_name in allowed_files:
                             new_data = zf.read(member)
                             target_path = os.path.join(CURRENT_DIR, base_name)
                             old_data = b""
@@ -857,7 +898,7 @@ def auto_update_scripts_from_server():
                                     f_out.write(new_data)
                                 updated_files.append(base_name)
                     if updated_files:
-                        print(f"[RPA BRIDGE] Авто-обновление с сервера hr.pondera.network: обновлены {', '.join(updated_files)}")
+                        print(f"[RPA BRIDGE] Авто-обновление с {server_label} (v{BRIDGE_VERSION} -> v{remote_ver_str}): обновлены {', '.join(updated_files)}")
     except Exception as _upd_err:
         print(f"[RPA BRIDGE] Проверка авто-обновления не удалась: {_upd_err}")
 
