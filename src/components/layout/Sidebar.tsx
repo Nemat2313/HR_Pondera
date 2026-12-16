@@ -236,6 +236,13 @@ export default function Sidebar({
           badgeColor: 'bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200/50 dark:border-rose-700/50',
         },
         {
+          id: 'powerise_mvd_api',
+          label: t('nav_powerise_mvd_api'),
+          icon: ShieldCheck,
+          badge: lang === 'ru' ? 'РКЛ • Видео' : 'MVD • Video',
+          badgeColor: 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border border-blue-200/50 dark:border-blue-700/50',
+        },
+        {
           id: 'travel_tickets',
           label: t('nav_travel_tickets'),
           icon: Plane,

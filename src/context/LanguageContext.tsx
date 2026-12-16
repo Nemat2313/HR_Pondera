@@ -24,6 +24,7 @@ const translations: Record<string, { tr: string; ru: string }> = {
   nav_turnover: { tr: 'Yönetim & Turnover', ru: 'Текучесть и Управление' },
   nav_gosuslugi: { tr: 'Gosuslugi Robotu', ru: 'Робот Госуслуги' },
   nav_powerise_tech: { tr: 'Powerise Saha & İnovasyon', ru: 'Powerise Полевые Модули' },
+  nav_powerise_mvd_api: { tr: 'MVD РКЛ & Patent API', ru: 'МВД РКЛ и Патенты API' },
   nav_official_real: { tr: 'Resmi & Real Karşılaştırma', ru: 'Сверка: Официал vs Факт' },
   nav_quotas: { tr: 'Çalışma Kotaları Takip', ru: 'Квоты на работу (РНР)' },
   nav_database: { tr: 'Excel & Veritabanı', ru: 'Excel и База данных' },

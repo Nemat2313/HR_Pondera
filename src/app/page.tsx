@@ -124,6 +124,10 @@ const PoweriseInnovationView = dynamicWithRetry(
   () => import('@/components/powerise/PoweriseInnovationView'),
   'Powerise İnovasyon yükleniyor...'
 );
+const PoweriseMvdApiShowcase = dynamicWithRetry(
+  () => import('@/components/powerise/PoweriseMvdApiShowcase'),
+  'MVD РКЛ & Patent API vitrini yükleniyor...'
+);
 const OfficialVsRealView = dynamicWithRetry(
   () => import('@/components/workforce/OfficialVsRealView'),
   '1C ZUP & eBA Karşılaştırma yükleniyor...'
@@ -597,6 +601,7 @@ export default function Home() {
         {effectiveTab === 'inn_snils' && <InnSnilsView initialSubTab={innSnilsInitialSubTab} />}
 
         {effectiveTab === 'powerise_tech' && <PoweriseInnovationView />}
+        {effectiveTab === 'powerise_mvd_api' && <PoweriseMvdApiShowcase />}
 
         {effectiveTab === 'official_real' && <OfficialVsRealView />}
 
