@@ -3544,19 +3544,33 @@ export default function GosuslugiVksView({
   const handleExportExcel = () => {
     if (!requireExcelDownloadPermission('Gosuslugi VKS Excel İndirme', 'Выгрузка Excel ВКС')) return;
     if (workers.length === 0) {
-      exportGosuslugiVksExcel([getSample933532Record()]);
+      exportGosuslugiVksExcel([getSample933532Record()], `GosUsluga_VKS_Shablon_${periodCode || 'sample'}.xlsx`, true);
       showNotice(
         'info',
         lang === 'ru'
-          ? 'Скачан шаблон Excel с тестовой записью 933532 (АБДУЛ РАШИД).'
-          : '933532 (АБДУЛ РАШИД) verilerini içeren örnek VKS Excel şablonu indirildi.'
+          ? 'Скачан шаблон Excel (с колонками 1-месяц, 2-месяц, 3-месяц, РазмерВыплаты) с тестовой записью 933532.'
+          : '1-месяц, 2-месяц, 3-месяц, РазмерВыплаты sütunlu örnek VKS Excel şablonu indirildi.'
       );
       return;
     }
-    exportGosuslugiVksExcel(workers);
+    exportGosuslugiVksExcel(workers, undefined, isAdmin);
     showNotice(
       'success',
       lang === 'ru' ? 'Список ВКС выгружен в Excel!' : 'VKS listesi Excel olarak indirildi!'
+    );
+  };
+
+  const handleDownloadVksTemplate = () => {
+    exportGosuslugiVksExcel(
+      [getSample933532Record()],
+      `GosUsluga_VKS_Shablon_${periodCode || 'new'}.xlsx`,
+      true
+    );
+    showNotice(
+      'info',
+      lang === 'ru'
+        ? 'Скачан актуальный шаблон ВКС Excel (включая 1-месяц, 2-месяц, 3-месяц, РазмерВыплаты и ДатаУвольнения).'
+        : 'Güncel VKS Excel şablonu indirildi (1-месяц, 2-месяц, 3-месяц, РазмерВыплаты ve ДатаУвольнения sütunları dahil).'
     );
   };
 
@@ -4908,6 +4922,19 @@ export default function GosuslugiVksView({
                 >
                   <Download className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
                   <span>{lang === 'ru' ? 'Экспорт' : 'Excel İndir'}</span>
+                </button>
+
+                <button
+                  onClick={handleDownloadVksTemplate}
+                  title={
+                    lang === 'ru'
+                      ? 'Скачать актуальный шаблон Excel для ВКС (с колонками 1-месяц, 2-месяц, 3-месяц, РазмерВыплаты, ДатаУвольнения)'
+                      : 'Güncel VKS Excel şablonunu indir (1-месяц, 2-месяц, 3-месяц, РазмерВыплаты, ДатаУвольнения dahil)'
+                  }
+                  className="h-8 px-2.5 rounded-lg border border-emerald-300/90 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-900 dark:text-emerald-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{lang === 'ru' ? 'Шаблон Excel' : 'Excel Şablonu'}</span>
                 </button>
 
                 <a

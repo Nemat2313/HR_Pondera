@@ -69,6 +69,11 @@ export const GOSUSLUGI_VKS_EXCEL_COLUMNS = [
   'ДатаОканчанияДействия',
   'НачалоПериода',
   'КонецПериода',
+  'ДатаУвольнения',
+  '1-месяц',
+  '2-месяц',
+  '3-месяц',
+  'РазмерВыплаты',
   'Должность',
   'АдресРаботы',
   'Индекс',
@@ -76,7 +81,11 @@ export const GOSUSLUGI_VKS_EXCEL_COLUMNS = [
   'СтатусГосуслуги',
 ];
 
-export function exportGosuslugiVksExcel(records: GosuslugiVksWorkerRecord[], filename?: string) {
+export function exportGosuslugiVksExcel(
+  records: GosuslugiVksWorkerRecord[],
+  filename?: string,
+  includeSalary = true
+) {
   const rows = records.map((r) => [
     r.sicil || '',
     r.code || r.sicil || '',
@@ -102,6 +111,11 @@ export function exportGosuslugiVksExcel(records: GosuslugiVksWorkerRecord[], fil
     r.contractEndDate || '',
     r.periodStart || '',
     r.periodEnd || '',
+    r.exitDate || '',
+    includeSalary ? r.month1Salary || '' : '',
+    includeSalary ? r.month2Salary || '' : '',
+    includeSalary ? r.month3Salary || '' : '',
+    includeSalary ? r.salaryAmount || '' : '',
     r.position || 'СПЕЦИАЛИСТ',
     r.workAddress || '',
     r.postalCode || '626150',
@@ -136,6 +150,11 @@ export function exportGosuslugiVksExcel(records: GosuslugiVksWorkerRecord[], fil
     { wch: 18 }, // ДатаОканчанияДействия
     { wch: 15 }, // НачалоПериода
     { wch: 15 }, // КонецПериода
+    { wch: 15 }, // ДатаУвольнения
+    { wch: 14 }, // 1-месяц
+    { wch: 14 }, // 2-месяц
+    { wch: 14 }, // 3-месяц
+    { wch: 16 }, // РазмерВыплаты
     { wch: 18 }, // Должность
     { wch: 35 }, // АдресРаботы
     { wch: 10 }, // Индекс
