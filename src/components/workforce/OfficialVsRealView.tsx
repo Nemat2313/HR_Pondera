@@ -205,6 +205,7 @@ type FilterCategory =
   | 'ALL_ZUP_ACTIVE'
   | 'ONLY_REAL_ACTIVE'
   | 'ONLY_ZUP_ACTIVE'
+  | 'ONLY_ZUP_ACTIVE_NO_TRANSFER'
   | 'ZUP_ACTIVE_REAL_EXIT'
   | 'SITE_TRANSFER_PERMIT_CHECK'
   | 'REAL_ACTIVE_NO_ZUP_MAIN'
@@ -224,6 +225,14 @@ function isRecordRealActive(r: AuditRecord): boolean {
 
 function isRecordZupActive(r: AuditRecord): boolean {
   return Boolean(r.zup_status && r.zup_status.includes('Aktif'));
+}
+
+function isRecordSiteTransfer(r: AuditRecord): boolean {
+  if (r.category === 'SITE_TRANSFER_PERMIT_CHECK' || r.diffFlags?.includes('SITE_TRANSFER_PERMIT_CHECK')) {
+    return true;
+  }
+  const st = String(r.eba_status || '').toLowerCase();
+  return st.includes('transfer') || st.includes('şantiye transferi') || st.includes('перевод');
 }
 
 function normalizeRoleText(val?: string): string {
@@ -430,6 +439,9 @@ export default function OfficialVsRealView() {
         case 'ONLY_ZUP_ACTIVE':
           if (!(!isRecordRealActive(r) && isRecordZupActive(r))) return false;
           break;
+        case 'ONLY_ZUP_ACTIVE_NO_TRANSFER':
+          if (!(!isRecordRealActive(r) && isRecordZupActive(r) && !isRecordSiteTransfer(r))) return false;
+          break;
         case 'ZUP_ACTIVE_REAL_EXIT':
           if (r.category !== 'ZUP_ACTIVE_REAL_EXIT') return false;
           break;
@@ -503,6 +515,7 @@ export default function OfficialVsRealView() {
     let onlyReal = 0;
     let onlyZupExited = 0;
     let onlyZupNoEba = 0;
+    let onlyZupTransfers = 0;
     let subconOnly = 0;
 
     for (const r of recs) {
@@ -518,6 +531,9 @@ export default function OfficialVsRealView() {
       } else if (inReal && !inZup) {
         onlyReal++;
       } else if (!inReal && inZup) {
+        if (isRecordSiteTransfer(r)) {
+          onlyZupTransfers++;
+        }
         if (r.category === 'ZUP_ONLY_NO_EBA') {
           onlyZupNoEba++;
         } else {
@@ -527,6 +543,7 @@ export default function OfficialVsRealView() {
     }
 
     const onlyZup = onlyZupExited + onlyZupNoEba;
+    const onlyZupRealProblem = Math.max(0, onlyZup - onlyZupTransfers);
     const realActiveTotal = bothActive + onlyReal;
     const zupActiveTotal = bothActive + onlyZup;
     const uniqueGrandTotal = bothActive + onlyReal + onlyZup;
@@ -541,6 +558,8 @@ export default function OfficialVsRealView() {
       onlyZup,
       onlyZupExited,
       onlyZupNoEba,
+      onlyZupTransfers,
+      onlyZupRealProblem,
       subconOnly,
       realActiveTotal,
       zupActiveTotal,
@@ -812,6 +831,71 @@ export default function OfficialVsRealView() {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheet), 'Gorev_Ozet_Karsilastirma');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(peopleSheet), 'Kisi_Bazli_Gorev_Listesi');
     XLSX.writeFile(wb, `Pondera_Resmi_vs_Real_Gorev_Karsilastirma_${data.metadata.zupDate}.xlsx`);
+  };
+
+  const handleExportFilteredTable = () => {
+    if (!data || filteredRecords.length === 0) return;
+    const isRuLang = lang === 'ru';
+    const rows = filteredRecords.map((r, idx) =>
+      isRuLang
+        ? {
+            '№': idx + 1,
+            'Таб. № (eBA)': r.sicil_no || '',
+            'Таб. № (1С ЗУП)': r.zup_tabel_no || '',
+            'ФИО (eBA)': r.name || '',
+            'ФИО (1С ЗУП)': r.kiril_name || '',
+            Гражданство: r.uyruk || '',
+            Регион: r.region || '',
+            Объект: r.proje_adi || '',
+            'Подразделение (1С)': r.zup_department || r.zup_department_tr || '',
+            Компания: r.firma || '',
+            'Должность (eBA)': r.gorev || '',
+            'Должность (1С ЗУП)': r.zup_position || '',
+            'Статус eBA': r.eba_status || '',
+            'Статус 1С ЗУП': r.zup_status || '',
+            'Разрешение (eBA)': r.eba_permit || '',
+            'Разрешение (1С ЗУП)': r.zup_permit || r.zup_tax_status || '',
+            'Паспорт (eBA)': r.eba_passport || '',
+            'Паспорт (1С ЗУП)': r.zup_passport || '',
+            'ИНН (eBA)': r.eba_inn || '',
+            'ИНН (1С ЗУП)': r.zup_inn || '',
+            'Дата приёма (eBA)': r.eba_hire_date || '',
+            'Дата приёма (1С ЗУП)': r.zup_hire_date || '',
+            'Комментарий / Расхождение': (r.diffDetailsRu || r.diffDetailsTr || []).join(' | '),
+          }
+        : {
+            '№': idx + 1,
+            'eBA Sicil No': r.sicil_no || '',
+            '1C ZUP Tabel No': r.zup_tabel_no || '',
+            'Ad Soyad (eBA)': r.name || '',
+            'Kiril İsim (1C ZUP)': r.kiril_name || '',
+            Uyruk: r.uyruk || '',
+            Bölge: r.region || '',
+            Proje: r.proje_adi || '',
+            '1C Resmi Şube': r.zup_department_tr || r.zup_department || '',
+            Firma: r.firma || '',
+            'Real Görev (eBA)': r.gorev || '',
+            'Resmi Görev (1C ZUP)': r.zup_position || '',
+            'eBA Durum': r.eba_status || '',
+            '1C ZUP Durum': r.zup_status || '',
+            'eBA İzin Türü': r.eba_permit || '',
+            '1C ZUP İzin / Statü': r.zup_permit || r.zup_tax_status || '',
+            'Pasaport (eBA)': r.eba_passport || '',
+            'Pasaport (1C ZUP)': r.zup_passport || '',
+            'İNN (eBA)': r.eba_inn || '',
+            'İNN (1C ZUP)': r.zup_inn || '',
+            'eBA İşe Giriş': r.eba_hire_date || '',
+            '1C ZUP İşe Giriş': r.zup_hire_date || '',
+            'Not / Fark Detayı': (r.diffDetailsTr || r.diffDetailsRu || []).join(' | '),
+          }
+    );
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Sverka_Filtered');
+    const filterTag = selectedFilter || 'ALL';
+    XLSX.writeFile(
+      wb,
+      `Pondera_Sverka_${filterTag}_${filteredRecords.length}_${data.metadata.zupDate}.xlsx`
+    );
   };
 
   const handleExportExcel = () => {
@@ -1703,13 +1787,53 @@ export default function OfficialVsRealView() {
               <span>{lang === 'ru' ? 'ТОЛЬКО В 1С ЗУП (НЕТ В eBA)' : "SADECE RESMİ'DE (1C ZUP) AKTİF"}</span>
               <UserX className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
             </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl text-rose-600 dark:text-rose-400">
-                {poolStats.onlyZup.toLocaleString('tr-TR')}
-              </span>
-              <span className="text-[11px] text-rose-700 dark:text-rose-300">
-                ({lang === 'ru' ? 'чел.' : 'Kişi'})
-              </span>
+            <div className="flex items-baseline justify-between gap-2 flex-wrap">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-2xl text-rose-600 dark:text-rose-400">
+                  {poolStats.onlyZup.toLocaleString('tr-TR')}
+                </span>
+                <span className="text-[11px] text-rose-700 dark:text-rose-300">
+                  ({lang === 'ru' ? 'чел.' : 'Kişi'})
+                </span>
+              </div>
+              {poolStats.onlyZupTransfers > 0 && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPermitKey('ALL');
+                      setSelectedFilter('SITE_TRANSFER_PERMIT_CHECK');
+                      scrollToTable();
+                    }}
+                    title={
+                      lang === 'ru'
+                        ? 'Временный перевод между объектами (на следующий день выйдут на новый объект)'
+                        : 'Şantiyeler arası geçici transfer (ertesi gün yeni şantiyeye girişi yapılacak)'
+                    }
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-900/50 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-700 hover:bg-sky-200 transition-colors cursor-pointer"
+                  >
+                    {lang === 'ru' ? 'Трансфер:' : 'Transfer:'} {poolStats.onlyZupTransfers}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPermitKey('ALL');
+                      setSelectedFilter('ONLY_ZUP_ACTIVE_NO_TRANSFER');
+                      scrollToTable();
+                    }}
+                    title={
+                      lang === 'ru'
+                        ? 'Реальное расхождение без учёта переводов между объектами'
+                        : 'Şantiye transferleri hariç gerçek sorunlu kayıt sayısı'
+                    }
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700 hover:bg-rose-200 transition-colors cursor-pointer"
+                  >
+                    {lang === 'ru' ? 'Реал.:' : 'Gerçek:'} {poolStats.onlyZupRealProblem}
+                  </button>
+                </div>
+              )}
             </div>
             <div className="flex items-center justify-between text-[10.5px] pt-1 border-t border-rose-200/60 dark:border-rose-800/60">
               <span className="text-rose-700 dark:text-rose-300">
@@ -1962,8 +2086,8 @@ export default function OfficialVsRealView() {
                       <span className="font-semibold text-rose-800 dark:text-rose-300 flex items-center gap-2">
                         <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
                         {lang === 'ru'
-                          ? `3. Только в 1С ЗУП (Уволен в eBA: ${poolStats.onlyZupExited} • Нет в eBA: ${poolStats.onlyZupNoEba})`
-                          : `3. Tek Taraflı — Sadece Resmi'de (1C ZUP) Var (eBA Çıkış: ${poolStats.onlyZupExited} • eBA Yok: ${poolStats.onlyZupNoEba})`}
+                          ? `3. Только в 1С ЗУП (Трансфер: ${poolStats.onlyZupTransfers} • Реал. расх.: ${poolStats.onlyZupRealProblem} • Нет в eBA: ${poolStats.onlyZupNoEba})`
+                          : `3. Tek Taraflı — Sadece Resmi'de (1C ZUP) Var (Transfer: ${poolStats.onlyZupTransfers} • Gerçek Sorun: ${poolStats.onlyZupRealProblem} • eBA Yok: ${poolStats.onlyZupNoEba})`}
                       </span>
                       <span className="font-bold text-rose-700 dark:text-rose-300 whitespace-nowrap">
                         {poolStats.onlyZup.toLocaleString('tr-TR')} {lang === 'ru' ? 'чел.' : 'Kişi'}{' '}
@@ -2993,7 +3117,9 @@ export default function OfficialVsRealView() {
               selectedFilter === 'ALL_REAL_ACTIVE' ||
               selectedFilter === 'ALL_ZUP_ACTIVE' ||
               selectedFilter === 'ONLY_REAL_ACTIVE' ||
-              selectedFilter === 'ONLY_ZUP_ACTIVE') && (
+              selectedFilter === 'ONLY_ZUP_ACTIVE' ||
+              selectedFilter === 'ONLY_ZUP_ACTIVE_NO_TRANSFER' ||
+              selectedFilter === 'SITE_TRANSFER_PERMIT_CHECK') && (
               <button
                 type="button"
                 onClick={() => setSelectedFilter('ALL')}
@@ -3015,9 +3141,17 @@ export default function OfficialVsRealView() {
                         ? lang === 'ru'
                           ? 'Только eBA Real'
                           : "Sadece Real'de (eBA) Aktif"
-                        : lang === 'ru'
-                          ? 'Только 1С ЗУП'
-                          : "Sadece Resmi'de (1C ZUP) Aktif"}{' '}
+                        : selectedFilter === 'ONLY_ZUP_ACTIVE_NO_TRANSFER'
+                          ? lang === 'ru'
+                            ? 'Только 1С ЗУП (без трансфера)'
+                            : 'Sadece 1C ZUP (Transfer Hariç)'
+                          : selectedFilter === 'SITE_TRANSFER_PERMIT_CHECK'
+                            ? lang === 'ru'
+                              ? 'Шантие трансфер (перевод)'
+                              : 'Şantiye Transferi'
+                            : lang === 'ru'
+                              ? 'Только 1С ЗУП'
+                              : "Sadece Resmi'de (1C ZUP) Aktif"}{' '}
                 ✕
               </button>
             )}
@@ -3085,6 +3219,23 @@ export default function OfficialVsRealView() {
               lang={lang}
               compact
             />
+
+            <button
+              type="button"
+              onClick={handleExportFilteredTable}
+              disabled={filteredRecords.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+              title={
+                lang === 'ru'
+                  ? 'Скачать текущую отфильтрованную таблицу в Excel (.xlsx)'
+                  : 'Mevcut filtrelenmiş tabloyu Excel (.xlsx) olarak indir'
+              }
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'ru' ? 'Скачать таблицу' : 'Tabloyu İndir'} ({filteredRecords.length.toLocaleString('tr-TR')})
+              </span>
+            </button>
           </div>
         </div>
 
